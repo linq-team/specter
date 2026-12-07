@@ -7,10 +7,12 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"math"
 	"math/rand/v2"
+	"mime"
 	"net/http"
 	"net/url"
 	"slices"
@@ -29,6 +31,7 @@ import (
 const (
 	maxBody    = 20 << 20 // compressed
 	maxDecoded = 64 << 20 // streamed, never held in memory
+	maxOTLP    = 8 << 20  // an OTLP body is one JSON document, held whole while it is decoded
 	maxLive    = 500      // events per batch sent to browsers
 	// readTimeout bounds one upload. Generous for senders on slow links; holding a slot that
 	// long needs a valid token, since the slot is taken only after the auth check.
@@ -52,7 +55,7 @@ var securityHeaders = [][2]string{
 	{"Cross-Origin-Resource-Policy", "same-origin"},
 }
 
-// decoders maps the ?format= of POST /ingest to its line decoder.
+// decoders maps the ?format= of POST /ingest to its line decoder. format=otlp is one JSON document, not lines.
 var decoders = map[string]ingest.Decoder{"": ingest.Logpush, "generic": ingest.Generic}
 
 // Options wires a server.
@@ -125,21 +128,34 @@ func (a *app) authorized(r *http.Request) bool {
 }
 
 func (a *app) serveIngest(w http.ResponseWriter, r *http.Request) {
+	format := r.URL.Query().Get("format")
+	otlp := format == "otlp"
+	fail := http.Error
+	if otlp {
+		fail = otlpError
+	}
 	if !a.authorized(r) {
 		w.Header().Set("WWW-Authenticate", "Bearer")
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		fail(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	dec, ok := decoders[r.URL.Query().Get("format")]
-	if !ok {
-		http.Error(w, "unknown format", http.StatusBadRequest)
+	dec, ok := decoders[format]
+	switch {
+	case otlp:
+		if msg := otlpUnsupported(r.Header); msg != "" {
+			fail(w, msg, http.StatusUnsupportedMediaType)
+			return
+		}
+	case !ok:
+		fail(w, "unknown format", http.StatusBadRequest)
 		return
 	}
 	select {
 	case a.slots <- struct{}{}:
 		defer func() { <-a.slots }()
 	default:
-		http.Error(w, "busy", http.StatusServiceUnavailable)
+		w.Header().Set("Retry-After", "1")
+		fail(w, "busy", http.StatusServiceUnavailable)
 		return
 	}
 
@@ -147,7 +163,9 @@ func (a *app) serveIngest(w http.ResponseWriter, r *http.Request) {
 	_ = http.NewResponseController(w).SetReadDeadline(now.Add(readTimeout))
 	col := newCollector(maxLive)
 	var newest event.Nanos
-	bad, err := ingest.Records(http.MaxBytesReader(w, r.Body, maxBody), maxDecoded, dec, func(rec event.Record) {
+	parsed := 0
+	add := func(rec event.Record) {
+		parsed++
 		api := a.Config.API(rec.ClientRequestHost, rec.ClientRequestPath)
 		if api == "" {
 			return
@@ -156,7 +174,15 @@ func (a *app) serveIngest(w http.ResponseWriter, r *http.Request) {
 		a.Summary.Add(rec, e, located, now)
 		col.add(e, located, 1)
 		newest = max(newest, rec.EdgeStartTimestamp)
-	})
+	}
+	body := http.MaxBytesReader(w, r.Body, maxBody)
+	var bad int
+	var err error
+	if otlp {
+		bad, err = ingest.OTLPLogs(body, maxOTLP, add)
+	} else {
+		bad, err = ingest.Records(body, maxDecoded, dec, add)
+	}
 	var tooBig *http.MaxBytesError
 	switch {
 	case err != nil && col.seen > 0:
@@ -164,18 +190,21 @@ func (a *app) serveIngest(w http.ResponseWriter, r *http.Request) {
 		a.Counters.Truncated.Add(1)
 		slog.Warn("ingest batch cut short, kept the records before the error", "records", col.seen, "err", err)
 	case errors.As(err, &tooBig) || errors.Is(err, ingest.ErrTooLarge):
-		http.Error(w, "too large", http.StatusRequestEntityTooLarge)
+		fail(w, "too large", http.StatusRequestEntityTooLarge)
 		return
 	case err != nil:
-		http.Error(w, "bad body", http.StatusBadRequest)
+		fail(w, "bad body", http.StatusBadRequest)
 		return
 	}
 	if bad > 0 {
-		slog.Warn("unparsable ingest lines", "count", bad, "format", r.URL.Query().Get("format"))
+		slog.Warn("unparsable ingest lines", "count", bad, "format", format)
 	}
 	switch {
-	case col.seen == 0 && bad > 0:
-		http.Error(w, "no parsable records", http.StatusBadRequest) // the format broke; let Logpush flag it
+	case col.seen == 0 && bad > 0 && (!otlp || parsed == 0):
+		fail(w, "no parsable records", http.StatusBadRequest) // the format broke; let the sender flag it
+		return
+	case col.seen == 0 && otlp:
+		otlpOK(w, bad)
 		return
 	case col.seen == 0:
 		w.Write([]byte("ok")) // includes Logpush's destination validation POST
@@ -183,14 +212,52 @@ func (a *app) serveIngest(w http.ResponseWriter, r *http.Request) {
 	}
 	a.Counters.Batches.Add(1)
 	a.Counters.Records.Add(int64(col.seen))
-	logpush := r.URL.Query().Get("format") == ""
+	logpush := format == ""
 	if logpush && newest > 0 { // records without a timestamp would report a 56-year lag
 		a.Counters.LogpushLagMs.Store(now.Sub(newest.Time()).Milliseconds())
 	}
 	if !logpush || !a.Live.Fresh() { // Instant Logs draws Logpush's arcs while it runs; Logpush is the fallback
 		col.publish(a.Hub, a.Counters, false)
 	}
+	if otlp {
+		otlpOK(w, bad)
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// otlpUnsupported says why an OTLP request's encoding cannot be read, or "" when it can. Gzip is
+// detected from the body, so a gzip Content-Encoding needs nothing else.
+func otlpUnsupported(h http.Header) string {
+	if mt, _, err := mime.ParseMediaType(h.Get("Content-Type")); err != nil || mt != "application/json" {
+		return "OTLP/HTTP JSON only: set the exporter's encoding to json"
+	}
+	switch strings.ToLower(strings.TrimSpace(h.Get("Content-Encoding"))) {
+	case "", "identity", "gzip":
+		return ""
+	}
+	return "use gzip or no compression"
+}
+
+// otlpError is http.Error for OTLP senders: a JSON google.rpc.Status with only its message.
+func otlpError(w http.ResponseWriter, msg string, code int) {
+	b, _ := json.Marshal(struct {
+		Message string `json:"message"`
+	}{msg})
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	w.Write(b)
+}
+
+// otlpOK is the OTLP/HTTP success: an ExportLogsServiceResponse, with partialSuccess when records were rejected.
+func otlpOK(w http.ResponseWriter, rejected int) {
+	w.Header().Set("Content-Type", "application/json")
+	if rejected == 0 {
+		w.Write([]byte("{}"))
+		return
+	}
+	fmt.Fprintf(w, `{"partialSuccess":{"rejectedLogRecords":"%d","errorMessage":"%s"}}`, rejected,
+		"log records need a time, a host, a status from 100 to 699 and a location; see Specter's docs/sources.md")
 }
 
 func (a *app) serveConfig(w http.ResponseWriter, _ *http.Request) {

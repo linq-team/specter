@@ -64,7 +64,7 @@ func TestLiveMutesLogpushArcs(t *testing.T) {
 	}
 }
 
-// Instant Logs replaces only Logpush: generic batches still draw arcs and leave the Logpush lag alone.
+// Instant Logs replaces only Logpush: generic and OTLP batches still draw arcs and leave the Logpush lag alone.
 func TestLiveDrawsGenericArcs(t *testing.T) {
 	t.Parallel()
 	h, cnt := hub.New(10, 5, time.Hour, hub.Identity("", false)), &metrics.Counters{}
@@ -96,7 +96,13 @@ func TestLiveDrawsGenericArcs(t *testing.T) {
 	if b.Live || len(b.Events) != 1 {
 		t.Fatalf("first message should be the generic batch, got %+v", b)
 	}
+	if res, _ := postOTLP(t, srv, "application/json", "", otlpBody(status(200))); res.StatusCode != 200 {
+		t.Fatalf("otlp code %d", res.StatusCode)
+	}
+	if _, msg, err = c.Read(ctx); err != nil || json.Unmarshal(msg, &b) != nil || b.Live || len(b.Events) != 1 {
+		t.Fatalf("next message should be the OTLP batch, got %s %v", msg, err)
+	}
 	if lag := cnt.LogpushLagMs.Load(); lag != 0 {
-		t.Fatalf("generic batch set logpush lag %d", lag)
+		t.Fatalf("generic or OTLP batch set logpush lag %d", lag)
 	}
 }

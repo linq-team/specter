@@ -10,6 +10,9 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
+	"runtime/debug"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -19,6 +22,7 @@ import (
 	"github.com/linq-team/specter/internal/config"
 	"github.com/linq-team/specter/internal/event"
 	"github.com/linq-team/specter/internal/hub"
+	"github.com/linq-team/specter/internal/ingest"
 	"github.com/linq-team/specter/internal/metrics"
 	"github.com/linq-team/specter/internal/summary"
 	"github.com/linq-team/specter/internal/testutil"
@@ -585,5 +589,188 @@ func TestLagIgnoresMissingTimestamps(t *testing.T) {
 	}
 	if lag := c.LogpushLagMs.Load(); lag != 0 {
 		t.Fatalf("lag %d ms for a batch with no timestamps", lag)
+	}
+}
+
+// otlpLog is one OTLP JSON log record at now, with a body and attributes given as key and JSON AnyValue pairs.
+func otlpLog(body string, attrs ...string) string {
+	var kvs []string
+	for i := 0; i+1 < len(attrs); i += 2 {
+		kvs = append(kvs, fmt.Sprintf(`{"key":%q,"value":%s}`, attrs[i], attrs[i+1]))
+	}
+	return fmt.Sprintf(`{"timeUnixNano":"%d","body":{"stringValue":%q},"attributes":[%s]}`, time.Now().UnixNano(), body, strings.Join(kvs, ","))
+}
+
+func otlpBody(records ...string) []byte {
+	return []byte(`{"resourceLogs":[{"resource":{"attributes":[{"key":"specter.host","value":{"stringValue":"api.example.com"}}]},` +
+		`"scopeLogs":[{"logRecords":[` + strings.Join(records, ",") + `]}]}]}`)
+}
+
+var located = []string{"geo.location.lat", `{"doubleValue":51.5}`, "geo.location.lon", `{"doubleValue":-0.12}`}
+
+func status(code int, extra ...string) string {
+	return otlpLog("", append(append([]string{"specter.status", fmt.Sprintf(`{"intValue":"%d"}`, code)}, located...), extra...)...)
+}
+
+func postOTLP(t *testing.T, srv *httptest.Server, ctype, encoding string, body []byte) (*http.Response, string) {
+	t.Helper()
+	req, _ := http.NewRequest("POST", srv.URL+"/ingest?format=otlp", bytes.NewReader(body))
+	req.Header.Set("Content-Type", ctype)
+	req.Header.Set("Content-Encoding", encoding)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	b, _ := io.ReadAll(res.Body)
+	return res, string(b)
+}
+
+func TestIngestOTLP(t *testing.T) {
+	t.Parallel()
+	srv, h, cnt := setup(t)
+	c, ctx := viewer(t, srv, h)
+	body := otlpBody(
+		status(200, "specter.path", `{"stringValue":"/v3/chats/1"}`, "specter.method", `{"stringValue":"GET"}`),
+		status(603),
+		status(502, "specter.origin_status", `{"intValue":"0"}`),
+		status(200, "specter.host", `{"stringValue":"other.example"}`),
+	)
+	res, b := postOTLP(t, srv, "application/json", "gzip", testutil.Gzip(string(body)))
+	if res.StatusCode != 200 || b != "{}" || res.Header.Get("Content-Type") != "application/json" {
+		t.Fatalf("%d %q %v", res.StatusCode, b, res.Header)
+	}
+	_, msg, err := c.Read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var batch event.Batch
+	if err := json.Unmarshal(msg, &batch); err != nil {
+		t.Fatal(err)
+	}
+	if batch.Totals != (event.Totals{OK: 1, ClientError: 1, EdgeError: 1}) || len(batch.Events) != 3 || cnt.Records.Load() != 3 {
+		t.Fatalf("batch %+v records %d", batch, cnt.Records.Load())
+	}
+	var q summary.Response
+	if _, sb := get(t, srv.URL+"/api/summary?minutes=5&api=api"); json.Unmarshal(sb, &q) != nil || q.Statuses["603"] != 1 || q.ByOutcome.EdgeError != 1 {
+		t.Fatalf("summary %s", sb)
+	}
+
+	partial := `{"partialSuccess":{"rejectedLogRecords":"1","errorMessage":"log records need a time, a host, a status from 100 to 699 and a location; see Specter's docs/sources.md"}}`
+	for _, c := range []struct {
+		name, ctype, encoding string
+		body                  []byte
+		code                  int
+		want                  string
+	}{
+		{"charset", "application/json; charset=utf-8", "", otlpBody(status(200)), 200, "{}"},
+		{"empty body", "application/json", "", nil, 200, "{}"},
+		{"no API matches", "application/json", "", otlpBody(status(200, "specter.host", `{"stringValue":"other.example"}`)), 200, "{}"},
+		{"one bad", "application/json", "", otlpBody(status(200), otlpLog("no status", located...)), 200, partial},
+		{"one bad, none matched", "application/json", "", otlpBody(status(200, "specter.host", `{"stringValue":"other.example"}`), otlpLog("", located...)), 200, partial},
+		{"all bad", "application/json", "", otlpBody(otlpLog("", located...)), 400, `{"message":"no parsable records"}`},
+		{"broken JSON", "application/json", "", []byte(`{"resourceLogs":[`), 400, `{"message":"bad body"}`},
+		{"over the cap", "application/json", "", bytes.Repeat([]byte(" "), maxOTLP+1), 413, `{"message":"too large"}`},
+		{"protobuf", "application/x-protobuf", "", []byte{0x0a, 0x00}, 415, `{"message":"OTLP/HTTP JSON only: set the exporter's encoding to json"}`},
+		{"no content type", "", "", otlpBody(status(200)), 415, `{"message":"OTLP/HTTP JSON only: set the exporter's encoding to json"}`},
+		{"zstd", "application/json", "zstd", otlpBody(status(200)), 415, `{"message":"use gzip or no compression"}`},
+	} {
+		res, b := postOTLP(t, srv, c.ctype, c.encoding, c.body)
+		if res.StatusCode != c.code || b != c.want || res.Header.Get("Content-Type") != "application/json" {
+			t.Errorf("%s: %d %s %q", c.name, res.StatusCode, b, res.Header.Get("Content-Type"))
+		}
+	}
+}
+
+func TestIngestOTLPTokenAndBusy(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(Handler(Options{
+		Hub: hub.New(1, 1, time.Hour, hub.Identity("", false)), Static: fstest.MapFS{}, Counters: &metrics.Counters{},
+		Summary: summary.New(10, 10), Config: testCfg, IngestToken: "s3cret",
+	}))
+	defer srv.Close()
+	res, b := postOTLP(t, srv, "application/json", "", otlpBody(status(200)))
+	if res.StatusCode != 401 || b != `{"message":"unauthorized"}` || res.Header.Get("WWW-Authenticate") != "Bearer" {
+		t.Fatalf("%d %s %v", res.StatusCode, b, res.Header)
+	}
+
+	busy := &app{Options: Options{Config: testCfg}, slots: make(chan struct{}, ingestConcurrency)}
+	for range ingestConcurrency {
+		busy.slots <- struct{}{}
+	}
+	req := httptest.NewRequest("POST", "/ingest?format=otlp", bytes.NewReader(otlpBody(status(200))))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	busy.serveIngest(w, req)
+	if w.Code != http.StatusServiceUnavailable || w.Body.String() != `{"message":"busy"}` || w.Header().Get("Retry-After") != "1" {
+		t.Fatalf("%d %s %v", w.Code, w.Body, w.Header())
+	}
+}
+
+// For OTLP, Specter reads only the attributes it maps: the body and every other attribute are
+// dropped before anything is stored or sent, and the path is normalized like any other.
+func TestOTLPKeepsOnlyMappedFields(t *testing.T) {
+	t.Parallel()
+	srv, h, _ := setup(t)
+	c, ctx := viewer(t, srv, h)
+	rec := status(500, "specter.method", `{"stringValue":"POST"}`,
+		"specter.path", `{"stringValue":"/v1/call/+15555550123"}`,
+		"client.address", `{"stringValue":"192.0.2.10"}`,
+		"user.phone", `{"stringValue":"+15555550123"}`,
+		"app.note", `{"stringValue":"Call-ID a84b4c76e66710@pc33.example.com"}`)
+	rec = strings.Replace(rec, `"body":{"stringValue":""}`, `"body":{"stringValue":"call from +15555550123 at 192.0.2.10"}`, 1)
+	if res, b := postOTLP(t, srv, "application/json", "", otlpBody(rec)); res.StatusCode != 200 || b != "{}" {
+		t.Fatalf("%d %s", res.StatusCode, b)
+	}
+	_, msg, err := c.Read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, sum := get(t, srv.URL+"/api/summary?minutes=5&api=api")
+	for _, out := range [][]byte{msg, sum} {
+		for _, secret := range []string{"15555550123", "192.0.2.10", "pc33.example.com"} {
+			if bytes.Contains(out, []byte(secret)) {
+				t.Fatalf("%s leaked: %s", secret, out)
+			}
+		}
+	}
+	if !bytes.Contains(sum, []byte(`"path":"POST /v1/call/:id"`)) {
+		t.Fatalf("endpoint not normalized: %s", sum)
+	}
+}
+
+// raceBuild reports a -race test binary, where sync.Pool drops items on purpose and allocation counts mean little.
+func raceBuild() bool {
+	bi, ok := debug.ReadBuildInfo()
+	return ok && slices.Contains(bi.Settings, debug.BuildSetting{Key: "-race", Value: "true"})
+}
+
+// An OTLP body is held whole, so decoding the worst body at the cap must stay small: two at once,
+// plus the summary's worst case, fit the chart's 512Mi (docs/architecture.md, Memory bounds).
+// make test runs this without -race.
+func TestOTLPMemoryAtTheCap(t *testing.T) {
+	if raceBuild() {
+		t.Skip("needs a build without -race")
+	}
+	fill := func(head, unit, tail string) []byte {
+		n := (maxOTLP - len(head) - len(tail)) / len(unit)
+		return []byte(head + strings.TrimSuffix(strings.Repeat(unit, n), ",") + tail)
+	}
+	for name, doc := range map[string][]byte{
+		"empty records":     fill(`{"resourceLogs":[{"scopeLogs":[{"logRecords":[`, `{},`, `]}]}]}`),
+		"tiny attributes":   fill(`{"resourceLogs":[{"scopeLogs":[{"logRecords":[`, `{"attributes":[{"key":"a","value":{}}]},`, `]}]}]}`),
+		"empty attributes":  fill(`{"resourceLogs":[{"resource":{"attributes":[`, `{},`, `]}}]}`),
+		"empty resources":   fill(`{"resourceLogs":[`, `{},`, `]}`),
+		"located records":   fill(`{"resourceLogs":[{"scopeLogs":[{"logRecords":[`, otlpLog("", located...)+",", `]}]}]}`),
+		"records gzip-bomb": testutil.Gzip(string(fill(`{"resourceLogs":[{"scopeLogs":[{"logRecords":[`, `{},`, `]}]}]}`))),
+	} {
+		runtime.GC()
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		_, err := ingest.OTLPLogs(bytes.NewReader(doc), maxOTLP, func(event.Record) {})
+		runtime.ReadMemStats(&after)
+		if total := after.TotalAlloc - before.TotalAlloc; err != nil || total > 64<<20 {
+			t.Errorf("%s: allocated %d MiB, err %v", name, total>>20, err)
+		}
 	}
 }

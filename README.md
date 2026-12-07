@@ -11,9 +11,10 @@ the edge location that served it, to your origin, colored by outcome: OK, 4xx, 5
 ![Specter in kiosk mode: arcs fly from clients through edge locations to an origin in Virginia, colored by outcome, above live counters](docs/img/demo.gif)
 
 Put it on a wall display, or open it during an incident to see whether errors are global, regional or from
-one network. It reads Cloudflare Logpush and Instant Logs directly, and ALB, CloudFront, Fastly, nginx or any
-JSON access log through [Vector](https://vector.dev). It is one Go binary with the page embedded, keeps
-everything in memory, and its traffic records carry no client IPs ([privacy](docs/architecture.md#privacy)).
+one network. It reads Cloudflare Logpush and Instant Logs directly, OpenTelemetry logs from a collector over
+OTLP/HTTP, and ALB, CloudFront, Fastly, nginx or any JSON access log through [Vector](https://vector.dev). It is
+one Go binary with the page embedded, keeps everything in memory, and its traffic records carry no client IPs
+([privacy](docs/architecture.md#privacy)).
 Restart it and every trace is gone.
 
 ## Quick start
@@ -67,6 +68,7 @@ Both animations show the fake sample traffic from the quick start.
 flowchart LR
   LP["Cloudflare Logpush"] -->|"POST /ingest"| GW
   VEC["Vector<br>ALB, CloudFront, Fastly, nginx, JSON"] -->|"POST /ingest?format=generic"| GW
+  OC["OpenTelemetry Collector"] -->|"POST /ingest?format=otlp"| GW
   GW["Cloudflare Tunnel and Access,<br>or your own auth proxy"] --> S["Specter<br>one pod, in memory"]
   IL["Cloudflare Instant Logs<br>(optional)"] -.->|"live stream"| S
   B["Browsers and wall displays"] -->|"page, /api/summary, /ws websocket"| GW
@@ -110,6 +112,8 @@ Then send it traffic:
 
 - Cloudflare: a Logpush job for `http_requests`, plus Instant Logs on Business and Enterprise plans.
   [docs/cloudflare.md](docs/cloudflare.md) has the job settings, a `curl` command and a Terraform module.
+- OpenTelemetry: an OpenTelemetry Collector sends logs over OTLP/HTTP JSON. [docs/sources.md](docs/sources.md#opentelemetry-otlphttp-logs)
+  has the attributes and a collector config.
 - Anything else: [examples/vector](examples/vector/README.md) has Vector configs for ALB, CloudFront,
   Fastly, nginx and JSON logs. To write your own sender, see [docs/sources.md](docs/sources.md).
 
