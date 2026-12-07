@@ -8,7 +8,7 @@
 A live world map of your HTTP traffic, drawn from CDN logs. Every request is an arc from the client, through
 the edge location that served it, to your origin, colored by outcome: OK, 4xx, 5xx, edge error or blocked.
 
-![Animated demo of Specter in kiosk mode: live request arcs fly from clients around the world through CDN edge locations to an origin in Virginia, colored by outcome, above a stats strip with the worst hot route and per-minute counts of requests, client errors, server errors, edge errors and blocked requests](docs/img/demo.gif)
+![Specter in kiosk mode: arcs fly from clients through edge locations to an origin in Virginia, colored by outcome, above live counters](docs/img/demo.gif)
 
 Put it on a wall display, or open it during an incident to see whether errors are global, regional or from
 one network. It reads Cloudflare Logpush and Instant Logs directly, and ALB, CloudFront, Fastly, nginx or any
@@ -40,6 +40,26 @@ make sample   # in a second terminal: post 500 fake Logpush records
 
 The "Last full minute" counters show `--` for a few minutes after Specter starts
 ([why](docs/architecture.md#design-decisions)).
+
+## Troubleshoot from the map
+
+Without `?kiosk=1`, the page is for troubleshooting.
+
+The panel lists hot routes. A hot route is one combination of API, client location, network and edge
+location. It has at least 20 requests, and 20% or more of them get a 5xx or an edge error.
+
+Click a hot route, or a dot (client location) or square (edge location) on the map. A card opens with that
+traffic's outcomes, status codes, networks, failing endpoints and your [drill-down links](#customize-the-page).
+The map dims everything else.
+
+The checkboxes filter the page:
+
+- Uncheck an outcome under "Last full minute" to hide its arcs. Its count stays.
+- Uncheck an API under "Filter APIs" to remove it from the map, the counters and the hot routes.
+
+![Specter's troubleshooting view: in the US view, a click on the red Denver hot route opens a card with its errors and a drill-down link](docs/img/troubleshoot.gif)
+
+Both animations show the fake sample traffic from the quick start.
 
 ## How it works
 
