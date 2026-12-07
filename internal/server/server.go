@@ -183,10 +183,11 @@ func (a *app) serveIngest(w http.ResponseWriter, r *http.Request) {
 	}
 	a.Counters.Batches.Add(1)
 	a.Counters.Records.Add(int64(col.seen))
-	if newest > 0 { // records without a timestamp would report a 56-year lag
+	logpush := r.URL.Query().Get("format") == ""
+	if logpush && newest > 0 { // records without a timestamp would report a 56-year lag
 		a.Counters.LogpushLagMs.Store(now.Sub(newest.Time()).Milliseconds())
 	}
-	if !a.Live.Fresh() { // Instant Logs draws the arcs while it runs; Logpush is the fallback
+	if !logpush || !a.Live.Fresh() { // Instant Logs draws Logpush's arcs while it runs; Logpush is the fallback
 		col.publish(a.Hub, a.Counters, false)
 	}
 	w.WriteHeader(http.StatusNoContent)

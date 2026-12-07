@@ -44,6 +44,7 @@ With Instant Logs, records are collected for one second at a time and published 
 Each record counts as many requests as its Cloudflare `sampleInterval` says; values over 1,000,000 are treated
 as garbage and clamped.
 While Instant Logs is fresh, Logpush batches only feed the summary, so arcs are not drawn twice.
+Generic batches (`?format=generic`) always draw their arcs.
 
 ## Memory bounds
 
