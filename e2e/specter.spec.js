@@ -296,20 +296,22 @@ test("panel counts follow the API filter", async ({ page }) => {
   await expect(ok).toHaveText(await localeNum(page, total(byApi, "ok") - counts.ok));
 });
 
-// A server holds its build tag off HEAD /boot.js for its first minute (internal/server/static.go), and the
+// A server holds its build tag off /boot.js for its first minute (internal/server/static.go), and the
 // page reloads only on a tagged answer, so tests of reloads wait for the tag first.
 const tagged = (origin) =>
   expect
     .poll(() => fetch(`${origin}/boot.js`, { method: "HEAD" }).then((r) => r.headers.get("etag")), { message: `${origin} tagged`, timeout: 70_000 })
     .toBeTruthy();
 
-// A stand-in for a CDN in front of `target` that strips ETag from HTML and JSON, as Cloudflare does, and
-// passes everything else through, websockets included. While the server is down requests fail, as they
+// A stand-in for a CDN in front of `target` that strips ETag from HTML and JSON and asks for scripts with
+// GET when the browser sent HEAD, as Cloudflare does, and passes everything else through, websockets
+// included. Node sends a HEAD response's headers only. While the server is down requests fail, as they
 // would without the proxy.
 const strippingProxy = async (target) => {
   const { hostname, port } = new URL(target);
   const proxy = http.createServer((req, res) => {
-    const up = http.request({ hostname, port, path: req.url, method: req.method, headers: req.headers, agent: false }, (r) => {
+    const method = req.method === "HEAD" && /\.js(\?|$)/.test(req.url) ? "GET" : req.method;
+    const up = http.request({ hostname, port, path: req.url, method, headers: req.headers, agent: false }, (r) => {
       if (/^(text\/html|application\/json)/.test(r.headers["content-type"] ?? "")) delete r.headers.etag;
       res.writeHead(r.statusCode, r.headers);
       r.on("error", () => res.destroy()).pipe(res);
@@ -481,9 +483,9 @@ test.describe("failures and deploys", () => {
       const url = `${origin}/?kiosk=1&cycle=0&clock=24#US`;
       const old = await server.start("specter-old");
       await page.clock.install();
+      const learned = page.waitForResponse((r) => r.request().method() === "HEAD" && !!r.headers().etag, { timeout: 120_000 }); // the page learns its build
       await page.goto(url);
       await expect(page.locator("#status")).toHaveText(/^live/);
-      const learned = page.waitForResponse((r) => r.request().method() === "HEAD" && !!r.headers().etag, { timeout: 120_000 }); // the page learns its build
       await tagged(origin);
       if (proxy) expect((await fetch(origin, { method: "HEAD" })).headers.get("etag"), "the proxy strips the page's ETag").toBeNull();
       await page.clock.fastForward("01:00");
@@ -492,13 +494,16 @@ test.describe("failures and deploys", () => {
         window.firstLoad = true;
       });
 
+      const navigations = [];
+      page.on("request", (r) => r.isNavigationRequest() && navigations.push(r.url()));
       await old.stop();
       const checked = page.waitForResponse((r) => r.request().method() === "HEAD");
       await server.start("specter");
       await checked;
       // Inside the new server's first minute the page reconnects and keeps running: an old pod may still answer.
       await expect(page.locator("#status")).toHaveText(/^live/);
-      expect(await page.evaluate(() => window.firstLoad)).toBe(true);
+      await page.waitForTimeout(2000); // a reload would follow its HEAD /boot.js at once
+      expect(navigations, "no reload in the new server's first minute").toEqual([]);
 
       const reloaded = page.waitForEvent("load", { timeout: 120_000 });
       await tagged(origin);

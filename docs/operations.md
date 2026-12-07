@@ -133,12 +133,13 @@ timeouts and total memory, are in [architecture.md](architecture.md#memory-bound
 - On SIGTERM, Specter closes all websockets, then shuts down within 10 seconds.
 - The chart uses a rolling update with `maxSurge: 1` and `maxUnavailable: 0`, plus a 5 second preStop sleep.
   The new pod is ready before the old one stops, and open pages reconnect to it within seconds.
-- Open pages reload onto a new build by themselves. A new pod leaves the build's `ETag` off `HEAD /boot.js`
-  for its first minute, because the old pod may still answer a few requests and a reload then could mix files
+- Open pages reload onto a new build by themselves. A new pod leaves the build's `ETag` off `/boot.js` for
+  its first minute, because the old pod may still answer a few requests and a reload then could mix files
   from both builds. Pages ask again 60 to 90 seconds after they reconnect, so they reload about 1 to 2 minutes
   after the new pod starts. A page that was disconnected during the rollout reloads at its next reconnect
-  instead. Pages check a script, not the page, because CDNs such as Cloudflare strip `ETag` from HTML. A
-  proxy or CDN that strips it from scripts too stops these reloads (see [troubleshooting](#troubleshooting)).
+  instead. Pages check a script, not the page, because CDNs such as Cloudflare strip `ETag` from HTML. They
+  ask with `HEAD`, which a CDN may pass on as a `GET`, so the hold covers both. A proxy or CDN that strips
+  `ETag` from scripts too stops these reloads (see [troubleshooting](#troubleshooting)).
   Every file is sent `Cache-Control: private, no-cache`, so browsers check for a new copy on each load. Keep
   it: a CDN rule that caches scripts in the browser (a Browser Cache TTL override) can serve old code after a deploy.
 - Logpush retries batches that fail during the switch.

@@ -16,10 +16,10 @@ import (
 
 var compressible = map[string]bool{".json": true, ".js": true, ".mjs": true, ".css": true, ".html": true, ".svg": true}
 
-// tagHold keeps the build tag off HEAD /boot.js (and HEAD /, which older pages check) for a pod's first
-// minute. Open pages reload when it shows a new tag, and in a rollout the old pod still answers some
-// requests for a few seconds: a reload then would mix the two builds' files. Pod Ready, preStop 5s and
-// Shutdown up to 10s fit well inside it.
+// tagHold keeps the build tag off /boot.js (and HEAD /, which older pages check) for a pod's first minute,
+// on GET too since CDNs such as Cloudflare turn a HEAD for a script into a GET. Open pages reload when it
+// shows a new tag, and in a rollout the old pod still answers some requests for a few seconds: a reload
+// then would mix the two builds' files. Pod Ready, preStop 5s and Shutdown up to 10s fit well inside it.
 const tagHold = time.Minute
 
 // static serves the embedded page. Embedded files have no mod time, so every response is private, no-cache
@@ -38,8 +38,8 @@ func static(files fs.FS) http.Handler {
 		if name == "" {
 			name = "index.html"
 		}
-		if r.Method == http.MethodHead && (name == "index.html" || name == "boot.js") && time.Since(started) < tagHold {
-			server.ServeHTTP(w, r) // no ETag, so open pages neither reload nor take this as a settled build
+		if (name == "boot.js" || r.Method == http.MethodHead && name == "index.html") && time.Since(started) < tagHold {
+			server.ServeHTTP(w, r) // uncompressed and no ETag, so open pages neither reload nor take this as a settled build
 			return
 		}
 		// .../index.html is left to the file server, which redirects it to the directory.
