@@ -1,0 +1,4 @@
+rules:
+  self-repository:
+    # actionlint does not accept `uses: $/...` yet, so reusable workflows keep the `./` form.
+    disable: true

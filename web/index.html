@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Specter</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='5' fill='%233fe0d0'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/vendor/maplibre/maplibre-gl.css">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div id="map" role="region" aria-label="Live map of API traffic; counts are in the panel"></div>
+  <canvas id="fx" aria-hidden="true"></canvas>
+  <aside id="panel">
+    <h1><span id="title">Specter</span> <a id="tv-link" href="/?kiosk=1" target="_blank" rel="noopener" title="Open this view as it looks on a wall display">TV view</a></h1>
+    <p id="status" role="status" aria-live="polite">connecting</p>
+    <fieldset id="views"><legend>View</legend></fieldset>
+    <fieldset id="outcomes" class="stale"><legend>Last full minute</legend></fieldset>
+    <details id="filters" open>
+      <summary>Filter APIs</summary>
+      <fieldset id="apis"><legend>API</legend></fieldset>
+    </details>
+    <section id="hot" aria-labelledby="hot-title">
+      <h2 id="hot-title">Hot routes</h2>
+      <p class="muted hint">Squares = data centers, dots = cities; click to inspect.</p>
+      <p id="hot-note" class="muted">loading</p>
+      <ol id="hot-list"></ol>
+    </section>
+    <ul id="links" hidden></ul>
+  </aside>
+  <section id="card" role="dialog" aria-labelledby="card-title" hidden>
+    <button type="button" id="card-close" aria-label="Close details">&times;</button>
+    <h2 id="card-title"></h2>
+    <div id="card-body"></div>
+    <p>If this traffic comes from Cloudflare, add these filters in Security Analytics:
+      <button type="button" class="btn" id="copy-recipe">Copy filters</button> <span id="copy-done" role="status"></span></p>
+    <pre id="recipe"></pre>
+  </section>
+  <!-- Wall display (?kiosk=1): kiosk.js shows it and fills the values. -->
+  <div id="kiosk" hidden>
+    <div id="kiosk-banner" hidden></div>
+    <div id="kiosk-dock">
+      <!-- The worst hot route, so a wall says what is failing and where, not only how much. -->
+      <div id="kiosk-hot" hidden>
+        <p id="kiosk-hot-title"></p>
+        <div>
+          <div><b></b><span>API</span></div>
+          <div><b></b><span>Server errors</span></div>
+          <div><b></b><span>Mostly</span></div>
+          <div><b></b><span>Customer network</span></div>
+          <div><b></b><span>Data center</span></div>
+        </div>
+      </div>
+      <div id="kiosk-strip">
+        <div><b data-k="total">--</b><span>requests/min</span></div>
+        <div><b data-k="client_error">--</b><span>client errors</span></div>
+        <div><b data-k="server_error">--</b><span>server errors</span></div>
+        <div><b data-k="edge_error">--</b><span>Edge errors</span></div>
+        <div><b data-k="mitigated">--</b><span>blocked</span></div>
+        <div id="kiosk-when"><time></time><span></span></div>
+      </div>
+    </div>
+  </div>
+  <script type="module" src="/boot.js"></script>
+</body>
+</html>

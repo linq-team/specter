@@ -1,0 +1,26 @@
+Specter is running as {{ include "specter.fullname" . }} in namespace {{ .Release.Namespace }}.
+
+Open the map locally:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "specter.fullname" . }} 8080:{{ .Values.service.port }}
+  then browse to http://localhost:8080/
+{{- if .Values.ingress.enabled }}
+or through the ingress:
+{{- range .Values.ingress.hosts }}
+  http{{ if $.Values.ingress.tls }}s{{ end }}://{{ .host }}/
+{{- end }}
+{{- else if .Values.cloudflared.enabled }}
+or through the Cloudflare Tunnel public hostname that points at
+  http://{{ include "specter.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.port }}
+{{- end }}
+
+Send logs to POST /ingest on the same service.
+{{- if not .Values.existingSecret }}
+
+WARNING: allowOpenIngest is true and existingSecret is empty, so POST /ingest accepts batches from anyone who
+can reach the service. Put SPECTER_INGEST_TOKEN in a Secret, set existingSecret
+and drop allowOpenIngest.
+{{- else }}
+
+Specter reads its Secret ({{ .Values.existingSecret }}) only at start. After changing it, restart the pod:
+  kubectl -n {{ .Release.Namespace }} rollout restart deploy/{{ include "specter.fullname" . }}
+{{- end }}

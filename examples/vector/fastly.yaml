@@ -1,0 +1,101 @@
+# Fastly real-time logging (HTTPS endpoint, newline delimited JSON) -> Specter.
+# Run together with the shared sink: vector -c specter.yaml -c fastly.yaml
+# Fastly already knows the client location, ASN and POP, so no GeoIP database is needed here.
+# The Fastly log format to paste into the endpoint is in README.md.
+
+sources:
+  fastly_logs:
+    type: http_server
+    address: "${FASTLY_LISTEN_ADDRESS:-0.0.0.0:8687}"
+    path: /fastly
+    method: POST
+    # The event is the decoded JSON line; request metadata stays out of it (Fastly's "path" would clash).
+    log_namespace: true
+    decoding:
+      codec: json
+    framing:
+      method: newline_delimited
+    auth:
+      strategy: bearer
+      token: "${FASTLY_LOG_TOKEN:?set FASTLY_LOG_TOKEN, Fastly sends it as a custom Authorization header}"
+
+transforms:
+  fastly_to_specter:
+    type: remap
+    inputs: [fastly_logs]
+    drop_on_abort: true
+    drop_on_error: true
+    source: |
+      # Fastly reports unknown geo as 999.9 (or 0,0); Specter needs a real location.
+      lat = to_float(.lat) ?? 999.0
+      lon = to_float(.lon) ?? 999.0
+      if abs(lat) > 90 || abs(lon) > 180 || (lat == 0.0 && lon == 0.0) { abort }
+      if !is_integer(.ts) && !is_string(.ts) { abort }
+
+      out = {"ts": .ts, "host": downcase!(.host), "status": to_int!(.status), "lat": lat, "lon": lon}
+      if is_string(.path) && .path != "" { out.path = .path }
+      if is_string(.method) && .method != "" { out.method = .method }
+      colo = upcase(to_string(.colo) ?? "")
+      if match(colo, r'^[A-Z]{3}$') { out.colo = colo }
+      asn = to_int(.asn) ?? 0
+      if asn > 0 { out.asn = asn }
+      . = out
+
+tests:
+  - name: fastly line passes through with its own geo, asn and datacenter
+    inputs:
+      - insert_at: fastly_to_specter
+        type: log
+        log_fields:
+          ts: 1791990367123
+          host: API.example.com
+          path: /v1/users/42
+          method: GET
+          status: 200
+          lat: 51.500
+          lon: -0.120
+          colo: lcy
+          asn: 2856
+    outputs:
+      - extract_from: fastly_to_specter
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(., {"ts": 1791990367123, "host": "api.example.com", "path": "/v1/users/42", "method": "GET", "status": 200, "lat": 51.5, "lon": -0.12, "colo": "LCY", "asn": 2856})
+
+  - name: fastly line with unknown asn and odd datacenter keeps the rest
+    inputs:
+      - insert_at: fastly_to_specter
+        type: log
+        log_fields:
+          ts: "2026-10-14T15:06:07Z"
+          host: www.example.com
+          path: ""
+          method: POST
+          status: 503
+          lat: 40.7
+          lon: -74.0
+          colo: "-"
+          asn: 0
+    outputs:
+      - extract_from: fastly_to_specter
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(., {"ts": "2026-10-14T15:06:07Z", "host": "www.example.com", "method": "POST", "status": 503, "lat": 40.7, "lon": -74.0})
+
+  - name: fastly line with unknown geo is dropped
+    inputs:
+      - insert_at: fastly_to_specter
+        type: log
+        log_fields:
+          ts: 1791990367123
+          host: api.example.com
+          path: /
+          method: GET
+          status: 200
+          lat: 999.900
+          lon: 999.900
+          colo: IAD
+          asn: 0
+    no_outputs_from: [fastly_to_specter]

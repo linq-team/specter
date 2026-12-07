@@ -1,0 +1,31 @@
+name: Release Please
+on:
+  push:
+    branches: [main]
+permissions: {}
+jobs:
+  # Keeps a release PR open with the next version and CHANGELOG from Conventional Commits. Merging
+  # it tags vX.Y.Z and creates the GitHub release.
+  release-please:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: { contents: write, pull-requests: write }
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+    steps:
+      - id: release
+        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  # The tag above was pushed with GITHUB_TOKEN, which starts no workflows, so publish it from here.
+  publish:
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
+    uses: ./.github/workflows/release.yml
+    with: { tag: "${{ needs.release-please.outputs.tag_name }}" }
+    permissions: { contents: read, packages: write, id-token: write, attestations: write }
+    secrets:
+      DEPLOY_DISPATCH_TOKEN: ${{ secrets.DEPLOY_DISPATCH_TOKEN }}

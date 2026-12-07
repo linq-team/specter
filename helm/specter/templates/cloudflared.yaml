@@ -1,0 +1,81 @@
+{{- if .Values.cloudflared.enabled }}
+{{- $cf := .Values.cloudflared }}
+{{- $as := $cf.autoscaling }}
+{{- $autoscaled := or $as.hpa.enabled $as.keda.enabled }}
+{{- $sel := include "specter.selector" (list . "cloudflared") }}
+{{- if not $cf.existingSecret }}
+{{- fail "cloudflared.existingSecret is required: create a Secret with key TUNNEL_TOKEN and set cloudflared.existingSecret to its name" }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "specter.fullname" . }}-cloudflared
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "specter.labels" . | nindent 4 }}
+    app.kubernetes.io/component: cloudflared
+spec:
+  {{- if not $autoscaled }}
+  replicas: {{ $cf.replicas }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- $sel | nindent 6 }}
+  template:
+    metadata:
+      {{- with $cf.podAnnotations }}
+      annotations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- /* No version or chart labels: a Specter release must not restart the tunnel connectors
+      and drop every open websocket. */}}
+      labels:
+        {{- $sel | nindent 8 }}
+        {{- with $cf.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- with include "specter.scheduling" (list . $cf) | trim }}{{ . | nindent 6 }}{{ end }}
+      automountServiceAccountToken: false
+      topologySpreadConstraints:
+        {{- if $cf.topologySpreadConstraints }}
+        {{- toYaml $cf.topologySpreadConstraints | nindent 8 }}
+        {{- else }}
+        {{- range list "topology.kubernetes.io/zone" "kubernetes.io/hostname" }}
+        - maxSkew: 1
+          topologyKey: {{ . }}
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {{- $sel | nindent 14 }}
+        {{- end }}
+        {{- end }}
+      securityContext: {{- include "specter.podSecurity" . | nindent 8 }}
+      containers:
+        - name: cloudflared
+          image: "{{ $cf.image.repository }}:{{ $cf.image.tag }}"
+          imagePullPolicy: {{ $cf.image.pullPolicy }}
+          args: ["tunnel", "--no-autoupdate", "--metrics", "0.0.0.0:2000", "run"]
+          env:
+            - name: TUNNEL_TOKEN
+              valueFrom: { secretKeyRef: { name: {{ $cf.existingSecret }}, key: TUNNEL_TOKEN } }
+          ports: [{ containerPort: 2000, name: metrics }]
+          livenessProbe: { httpGet: { path: /ready, port: metrics }, initialDelaySeconds: 10, periodSeconds: 10, failureThreshold: 3 }
+          readinessProbe: { httpGet: { path: /ready, port: metrics }, periodSeconds: 5 }
+          resources: {{- toYaml $cf.resources | nindent 12 }}
+          securityContext: {{- include "specter.containerSecurity" . | nindent 12 }}
+{{- if or $autoscaled (gt (int $cf.replicas) 1) }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "specter.fullname" . }}-cloudflared
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "specter.labels" . | nindent 4 }}
+    app.kubernetes.io/component: cloudflared
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- $sel | nindent 6 }}
+{{- end }}
+{{- end }}

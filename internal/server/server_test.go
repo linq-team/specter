@@ -1,0 +1,583 @@
+package server
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/linq-team/specter/internal/config"
+	"github.com/linq-team/specter/internal/event"
+	"github.com/linq-team/specter/internal/hub"
+	"github.com/linq-team/specter/internal/metrics"
+	"github.com/linq-team/specter/internal/summary"
+	"github.com/linq-team/specter/internal/testutil"
+)
+
+// testCfg routes /v3/ on api.example.com to "partner", like an origin rule splitting one host.
+var testCfg = func() *config.Config {
+	c, err := config.Parse([]byte(`{
+		"apis": [
+			{"name": "partner", "label": "Partner API", "hosts": ["api.example.com"], "pathPrefixes": ["/v3/", "/v1/orders/"]},
+			{"name": "api", "label": "API", "hosts": ["api.example.com"]},
+			{"name": "payments", "hosts": ["payments.example.com"]}
+		],
+		"origin": {"lat": 38.9, "lon": -77.4, "label": "us-east-1"},
+		"views": [{"name": "US", "bounds": [[-128, 23], [-65, 50]]}],
+		"drilldowns": [{"label": "Logs", "url": "https://logs.example.com/?host={host}"}],
+		"identityHeader": "X-Viewer", "maxViewers": 7
+	}`))
+	if err != nil {
+		panic(err)
+	}
+	return c
+}()
+
+func handler(h *hub.Hub, static fs.FS, c *metrics.Counters, sum *summary.Store, live *Live) http.Handler {
+	return Handler(Options{Hub: h, Static: static, Counters: c, Summary: sum, Live: live, Config: testCfg, Version: "v1.2.3"})
+}
+
+func setup(t *testing.T) (*httptest.Server, *hub.Hub, *metrics.Counters) {
+	h := hub.New(10, 5, time.Hour, hub.Identity("", false))
+	c := &metrics.Counters{}
+	srv := httptest.NewServer(handler(h, fstest.MapFS{"index.html": {Data: []byte("<title>Specter</title>")}}, c, summary.New(1000, 1000), nil))
+	t.Cleanup(srv.Close)
+	return srv, h, c
+}
+
+func post(t *testing.T, srv *httptest.Server, path string, body []byte) int {
+	resp, err := http.Post(srv.URL+path, "application/x-ndjson", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	return resp.StatusCode
+}
+
+func line(extra string) string {
+	return `{"ClientRequestHost":"api.example.com","ClientLatitude":"51.5","ClientLongitude":"-0.12",` +
+		`"ClientASN":2856,"EdgeColoCode":"LHR","EdgeResponseStatus":200` + extra + "}"
+}
+
+func viewer(t *testing.T, srv *httptest.Server, h *hub.Hub) (*websocket.Conn, context.Context) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	t.Cleanup(cancel)
+	c, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/ws", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.CloseNow() })
+	testutil.WaitFor(t, func() bool { return h.Count() == 1 })
+	return c, ctx
+}
+
+func TestIngestTooLarge(t *testing.T) {
+	t.Parallel()
+	srv, _, _ := setup(t)
+	if code := post(t, srv, "/ingest", make([]byte, maxBody+1)); code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("code %d", code)
+	}
+}
+
+func TestIngestCorruptGzip(t *testing.T) {
+	t.Parallel()
+	srv, _, _ := setup(t)
+	if code := post(t, srv, "/ingest", append([]byte{0x1f, 0x8b}, "junk"...)); code != http.StatusBadRequest {
+		t.Fatalf("code %d", code)
+	}
+}
+
+func TestValidationProbe(t *testing.T) {
+	t.Parallel()
+	srv, _, c := setup(t)
+	if code := post(t, srv, "/ingest", testutil.Gzip(`{"content":"tests"}`)); code != 200 {
+		t.Fatalf("code %d", code)
+	}
+	if c.Batches.Load() != 0 || c.Records.Load() != 0 {
+		t.Fatal("probe must not count as ingest")
+	}
+}
+
+func TestOnlyExactIngestPath(t *testing.T) {
+	t.Parallel()
+	srv, _, _ := setup(t)
+	for _, p := range []string{"/ingest/", "/ingest/x", "/INGEST"} {
+		if code := post(t, srv, p, testutil.Gzip(line(""))); code < 400 {
+			t.Fatalf("%s: code %d", p, code)
+		}
+	}
+}
+
+func TestIngestPublishes(t *testing.T) {
+	t.Parallel()
+	srv, h, cnt := setup(t)
+	c, ctx := viewer(t, srv, h)
+	body := strings.Join([]string{
+		line(``),
+		line(`,"SecurityAction":"block","EdgeResponseStatus":403`),
+		line(`,"ClientLatitude":""`),
+		line(`,"ClientRequestHost":"other.example"`),
+		"garbage",
+	}, "\n")
+	if code := post(t, srv, "/ingest", testutil.Gzip(body)); code != 204 {
+		t.Fatalf("code %d", code)
+	}
+	_, msg, err := c.Read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(msg, []byte("other.example")) {
+		t.Fatalf("leaked a non-allowlisted host: %s", msg)
+	}
+	var b event.Batch
+	if err := json.Unmarshal(msg, &b); err != nil {
+		t.Fatal(err)
+	}
+	if len(b.Events) != 2 || b.Totals != (event.Totals{OK: 2, Mitigated: 1}) {
+		t.Fatalf("batch %+v", b)
+	}
+	if cnt.Batches.Load() != 1 || cnt.Records.Load() != 3 {
+		t.Fatalf("counters batches %d records %d", cnt.Batches.Load(), cnt.Records.Load())
+	}
+}
+
+func TestEmptyEventsSerializeAsArray(t *testing.T) {
+	t.Parallel()
+	srv, h, _ := setup(t)
+	c, ctx := viewer(t, srv, h)
+	if code := post(t, srv, "/ingest", testutil.Gzip(line(`,"ClientLatitude":""`))); code != 204 {
+		t.Fatalf("code %d", code)
+	}
+	_, msg, err := c.Read(ctx)
+	if err != nil || !bytes.Contains(msg, []byte(`"events":[]`)) {
+		t.Fatalf("%s %v", msg, err)
+	}
+}
+
+func TestHealthStaticAndHeaders(t *testing.T) {
+	t.Parallel()
+	srv, _, _ := setup(t)
+	for path, want := range map[string]string{"/healthz": "ok", "/": "Specter"} {
+		resp, err := http.Get(srv.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != 200 || !strings.Contains(string(b), want) {
+			t.Fatalf("%s: %d %s", path, resp.StatusCode, b)
+		}
+		for _, h := range securityHeaders {
+			if got := resp.Header.Get(h[0]); got != h[1] {
+				t.Fatalf("%s: %s %q", path, h[0], got)
+			}
+		}
+	}
+}
+
+func TestIngestEscapedPathRejected(t *testing.T) {
+	t.Parallel()
+	srv, _, c := setup(t)
+	if code := post(t, srv, "/%69ngest", testutil.Gzip(line(""))); code != http.StatusNotFound {
+		t.Fatalf("code %d", code)
+	}
+	if c.Batches.Load() != 0 || c.Records.Load() != 0 {
+		t.Fatalf("counted: %d batches, %d records", c.Batches.Load(), c.Records.Load())
+	}
+}
+
+func TestStaticRevalidatesWithETag(t *testing.T) {
+	t.Parallel()
+	static := fstest.MapFS{"app.js": {Data: []byte("v1")}}
+	srv := httptest.NewServer(handler(hub.New(1, 1, time.Hour, hub.Identity("", false)), static, &metrics.Counters{}, summary.New(1, 1), nil))
+	defer srv.Close()
+	res, err := http.Get(srv.URL + "/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	tag := res.Header.Get("ETag")
+	if tag == "" || res.Header.Get("Cache-Control") != "no-cache" {
+		t.Fatalf("etag %q cache-control %q", tag, res.Header.Get("Cache-Control"))
+	}
+	req, _ := http.NewRequest("GET", srv.URL+"/app.js", nil)
+	req.Header.Set("If-None-Match", tag)
+	res, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusNotModified {
+		t.Fatalf("status %d", res.StatusCode)
+	}
+	// A different build must get a different tag.
+	srv2 := httptest.NewServer(handler(hub.New(1, 1, time.Hour, hub.Identity("", false)), fstest.MapFS{"app.js": {Data: []byte("v2")}}, &metrics.Counters{}, summary.New(1, 1), nil))
+	defer srv2.Close()
+	res, err = http.Get(srv2.URL + "/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.Header.Get("ETag") == tag {
+		t.Fatal("etag did not change with content")
+	}
+}
+
+func TestIngestAllBadLinesIs400(t *testing.T) {
+	t.Parallel()
+	srv, _, c := setup(t)
+	if code := post(t, srv, "/ingest", testutil.Gzip("garbage\nmore garbage\n")); code != http.StatusBadRequest {
+		t.Fatalf("code %d", code)
+	}
+	if c.Batches.Load() != 0 {
+		t.Fatal("broken batch counted")
+	}
+}
+
+// A batch that breaks after records were counted is accepted: a 4xx would make Logpush resend
+// it and count the head twice. One that breaks before any is refused, so Logpush retries it.
+func TestIngestCutShortKeepsTheHead(t *testing.T) {
+	t.Parallel()
+	srv, _, c := setup(t)
+	full := testutil.Gzip(strings.Repeat(line("")+"\n", 100))
+	if code := post(t, srv, "/ingest", full[:len(full)-6]); code != http.StatusNoContent { // gzip trailer cut
+		t.Fatalf("code %d", code)
+	}
+	if c.Records.Load() != 100 || c.Batches.Load() != 1 || c.Truncated.Load() != 1 {
+		t.Fatalf("records %d batches %d truncated %d", c.Records.Load(), c.Batches.Load(), c.Truncated.Load())
+	}
+	other := testutil.Gzip(strings.Repeat(line(`,"ClientRequestHost":"other.example"`)+"\n", 100))
+	if code := post(t, srv, "/ingest", other[:len(other)-6]); code != http.StatusBadRequest { // nothing counted
+		t.Fatalf("code %d", code)
+	}
+	var q summary.Response
+	if _, b := get(t, srv.URL+"/api/summary?minutes=30"); json.Unmarshal(b, &q) != nil || q.Total != 100 || c.Truncated.Load() != 1 {
+		t.Fatalf("total %d truncated %d", q.Total, c.Truncated.Load())
+	}
+}
+
+func TestIngestTotalsExactWhileEventsCapped(t *testing.T) {
+	t.Parallel()
+	srv, h, _ := setup(t)
+	c, ctx := viewer(t, srv, h)
+	c.SetReadLimit(1 << 20)
+	var lines []string
+	for range 3000 {
+		lines = append(lines, line(""))
+	}
+	for range 2500 {
+		lines = append(lines, line(`,"EdgeResponseStatus":500,"OriginResponseStatus":500`))
+	}
+	for range 7 {
+		lines = append(lines, line(`,"EdgeResponseStatus":502`))
+	}
+	if code := post(t, srv, "/ingest", testutil.Gzip(strings.Join(lines, "\n"))); code != 204 {
+		t.Fatalf("code %d", code)
+	}
+	_, msg, err := c.Read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b event.Batch
+	if err := json.Unmarshal(msg, &b); err != nil {
+		t.Fatal(err)
+	}
+	if b.Totals != (event.Totals{OK: 3000, ServerError: 2500, EdgeError: 7}) {
+		t.Fatalf("totals %+v", b.Totals)
+	}
+	n := map[event.Outcome]int{}
+	for _, e := range b.Events {
+		n[e.Outcome]++
+	}
+	if b.Live || len(b.Events) != maxLive || n[event.OK] != maxLive/10 || n[event.ServerError] == 0 {
+		t.Fatalf("events %d by outcome %v", len(b.Events), n)
+	}
+}
+
+func TestIngestBusyIs503(t *testing.T) {
+	t.Parallel()
+	srv, _, _ := setup(t)
+	var writers []*io.PipeWriter
+	for range ingestConcurrency {
+		pr, pw := io.Pipe()
+		writers = append(writers, pw)
+		go func() {
+			if resp, err := http.Post(srv.URL+"/ingest", "application/x-ndjson", pr); err == nil {
+				resp.Body.Close()
+			}
+		}()
+		pw.Write([]byte(line("") + "\n"))
+	}
+	// Both slow uploads hold a slot once their handlers start; then the next one is refused.
+	testutil.WaitFor(t, func() bool { return post(t, srv, "/ingest", testutil.Gzip(line(""))) == http.StatusServiceUnavailable })
+	for _, pw := range writers {
+		pw.Close()
+	}
+	testutil.WaitFor(t, func() bool { return post(t, srv, "/ingest", testutil.Gzip(line(""))) == http.StatusNoContent })
+}
+
+func get(t *testing.T, url string) (*http.Response, []byte) {
+	t.Helper()
+	resp, err := http.Get(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp, b
+}
+
+func TestSummaryCountsEveryAllowlistedRecord(t *testing.T) {
+	t.Parallel()
+	srv, _, _ := setup(t)
+	body := strings.Join([]string{
+		line(``),
+		line(`,"EdgeResponseStatus":522,"OriginResponseStatus":0`),
+		line(`,"ClientLatitude":""`),
+		line(`,"ClientRequestHost":"other.example"`),
+	}, "\n")
+	if code := post(t, srv, "/ingest", testutil.Gzip(body)); code != 204 {
+		t.Fatalf("code %d", code)
+	}
+	resp, b := get(t, srv.URL+"/api/summary?minutes=5&api=api&colo=lhr")
+	if resp.StatusCode != 200 || resp.Header.Get("Cache-Control") != "no-store" ||
+		resp.Header.Get("Content-Type") != "application/json" || resp.Header.Get("Content-Security-Policy") != csp {
+		t.Fatalf("%d %v", resp.StatusCode, resp.Header)
+	}
+	var q summary.Response
+	if err := json.Unmarshal(b, &q); err != nil {
+		t.Fatal(err)
+	}
+	if q.Total != 3 || q.WindowMinutes != 5 || q.ByOutcome.EdgeError != 1 || q.Statuses["522"] != 1 || q.Filter.Colo != "LHR" {
+		t.Fatalf("%s", b)
+	}
+	if bytes.Contains(b, []byte("other.example")) {
+		t.Fatalf("leaked a non-allowlisted host: %s", b)
+	}
+}
+
+func TestSummaryPathsAreNormalized(t *testing.T) {
+	t.Parallel()
+	srv, _, _ := setup(t)
+	raw := `,"EdgeResponseStatus":500,"OriginResponseStatus":500,"ClientRequestMethod":"POST","ClientRequestPath":"/v1/messages/+15551234567?key=secret"`
+	if code := post(t, srv, "/ingest", testutil.Gzip(strings.Repeat(line(raw)+"\n", 25))); code != 204 {
+		t.Fatalf("code %d", code)
+	}
+	_, b := get(t, srv.URL+"/api/summary?api=api")
+	if !bytes.Contains(b, []byte(`"paths":[{"path":"POST /v1/messages/:id","total":25,"errors":25,"statuses":{"500":25}}]`)) ||
+		!bytes.Contains(b, []byte(`"top_paths":[{"path":"POST /v1/messages/:id"`)) || bytes.Contains(b, []byte("5551234567")) ||
+		bytes.Contains(b, []byte("secret")) {
+		t.Fatalf("%s", b)
+	}
+}
+
+func TestSummaryParams(t *testing.T) {
+	t.Parallel()
+	srv, _, _ := setup(t)
+	bad := []string{
+		"minutes=0", "minutes=31", "minutes=x", "minutes=1.5", "api=foo", "api=PARTNER", "colo=A", "colo=MIAMI", "colo=L%21X",
+		"asn=-1", "asn=x", "asn=4294967296", "lat=1", "lon=1", "lat=91&lon=0", "lat=0&lon=181",
+		"lat=NaN&lon=0", "lat=x&lon=1", "lat=Inf&lon=1",
+	}
+	for _, q := range bad {
+		if resp, b := get(t, srv.URL+"/api/summary?"+q); resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("%s: %d %s", q, resp.StatusCode, b)
+		}
+	}
+	resp, b := get(t, srv.URL+"/api/summary?minutes=30&api=payments&colo=DEN&asn=7922&lat=39.7&lon=-104.9")
+	if resp.StatusCode != 200 || !bytes.Contains(b, []byte(`"filter":{"api":"payments","colo":"DEN","asn":7922,"lat":39.7,"lon":-104.9}`)) {
+		t.Fatalf("%d %s", resp.StatusCode, b)
+	}
+	if resp, b := get(t, srv.URL+"/api/summary"); resp.StatusCode != 200 || !bytes.Contains(b, []byte(`"window_minutes":15`)) {
+		t.Fatalf("default: %d %s", resp.StatusCode, b)
+	}
+}
+
+func TestSummaryOnlyExactPath(t *testing.T) {
+	t.Parallel()
+	srv, _, _ := setup(t)
+	for _, p := range []string{"/api/summary/", "/api/%73ummary", "/api/summary/x", "/API/summary"} {
+		if resp, _ := get(t, srv.URL+p); resp.StatusCode != http.StatusNotFound {
+			t.Errorf("%s: %d", p, resp.StatusCode)
+		}
+	}
+	if code := post(t, srv, "/api/summary", nil); code != http.StatusMethodNotAllowed {
+		t.Errorf("POST: %d", code)
+	}
+}
+
+func TestStaticGzip(t *testing.T) {
+	t.Parallel()
+	js := strings.Repeat("console.log('specter');\n", 200)
+	static := fstest.MapFS{"app.js": {Data: []byte(js)}, "tiny.css": {Data: []byte("a{}")}}
+	srv := httptest.NewServer(handler(hub.New(1, 1, time.Hour, hub.Identity("", false)), static, &metrics.Counters{}, summary.New(1, 1), nil))
+	defer srv.Close()
+	// No transparent decompression, so the test sees the bytes on the wire.
+	client := &http.Client{Transport: &http.Transport{DisableCompression: true}}
+	fetch := func(path, enc, etag string) (*http.Response, []byte) {
+		t.Helper()
+		req, _ := http.NewRequest("GET", srv.URL+path, nil)
+		if enc != "" {
+			req.Header.Set("Accept-Encoding", enc)
+		}
+		if etag != "" {
+			req.Header.Set("If-None-Match", etag)
+		}
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		return res, b
+	}
+
+	res, b := fetch("/app.js", "deflate, gzip, br", "")
+	if res.Header.Get("Content-Encoding") != "gzip" || res.Header.Get("Vary") != "Accept-Encoding" ||
+		!strings.HasPrefix(res.Header.Get("Content-Type"), "text/javascript") || res.Header.Get("Cache-Control") != "no-cache" {
+		t.Fatalf("headers %v", res.Header)
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, _ := io.ReadAll(zr)
+	if string(plain) != js || len(b) >= len(js) {
+		t.Fatalf("gzip body: %d bytes, round trip ok %v", len(b), string(plain) == js)
+	}
+	gzTag := res.Header.Get("ETag")
+
+	res, b = fetch("/app.js", "", "")
+	if res.Header.Get("Content-Encoding") != "" || string(b) != js || res.Header.Get("Vary") != "Accept-Encoding" {
+		t.Fatalf("identity: %v %d bytes", res.Header, len(b))
+	}
+	idTag := res.Header.Get("ETag")
+	if gzTag == "" || idTag == "" || gzTag == idTag {
+		t.Fatalf("etags gzip %q identity %q", gzTag, idTag)
+	}
+	if res, _ = fetch("/app.js", "gzip;q=0", ""); res.Header.Get("Content-Encoding") != "" {
+		t.Fatal("q=0 must refuse gzip")
+	}
+	if res, _ = fetch("/app.js", "gzip", gzTag); res.StatusCode != http.StatusNotModified {
+		t.Fatalf("gzip 304: %d", res.StatusCode)
+	}
+	if res, _ = fetch("/app.js", "", idTag); res.StatusCode != http.StatusNotModified {
+		t.Fatalf("identity 304: %d", res.StatusCode)
+	}
+	// A cached identity copy must not validate as the gzip variant.
+	if res, _ = fetch("/app.js", "gzip", idTag); res.StatusCode != http.StatusOK {
+		t.Fatalf("cross-variant: %d", res.StatusCode)
+	}
+	// Too small to gain 10%: served as is.
+	if res, b = fetch("/tiny.css", "gzip", ""); res.Header.Get("Content-Encoding") != "" || string(b) != "a{}" {
+		t.Fatalf("tiny: %v %q", res.Header, b)
+	}
+}
+
+func TestIngestToken(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(Handler(Options{
+		Hub: hub.New(1, 1, time.Hour, hub.Identity("", false)), Static: fstest.MapFS{}, Counters: &metrics.Counters{},
+		Summary: summary.New(10, 10), Config: testCfg, IngestToken: "s3cret",
+	}))
+	defer srv.Close()
+	for auth, want := range map[string]int{
+		"": 401, "Bearer wrong": 401, "Bearer s3cret2": 401, "Basic s3cret": 401, "s3cret": 401,
+		"Bearer s3cret": 204, "bearer s3cret": 204,
+	} {
+		req, _ := http.NewRequest("POST", srv.URL+"/ingest", bytes.NewReader(testutil.Gzip(line(""))))
+		if auth != "" {
+			req.Header.Set("Authorization", auth)
+		}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != want {
+			t.Errorf("%q: %d, want %d", auth, res.StatusCode, want)
+		}
+	}
+}
+
+func TestIngestGenericFormat(t *testing.T) {
+	t.Parallel()
+	srv, h, cnt := setup(t)
+	c, ctx := viewer(t, srv, h)
+	ts := time.Now().UnixMilli()
+	body := strings.Join([]string{
+		fmt.Sprintf(`{"ts":%d,"host":"API.example.com","path":"/v3/chats/1","method":"GET","status":200,"lat":51.5,"lon":-0.12,"colo":"LHR","asn":2856}`, ts),
+		fmt.Sprintf(`{"ts":%d,"host":"api.example.com","status":403,"lat":51.5,"lon":-0.12,"blocked":true}`, ts),
+		fmt.Sprintf(`{"ts":%d,"host":"api.example.com","status":502,"origin_status":0,"lat":51.5,"lon":-0.12}`, ts),
+		fmt.Sprintf(`{"ts":%d,"host":"other.example","status":200,"lat":1,"lon":1}`, ts),
+		`{"host":"api.example.com","status":200,"lat":1,"lon":1}`, // no ts: bad
+	}, "\n")
+	if code := post(t, srv, "/ingest?format=generic", testutil.Gzip(body)); code != 204 {
+		t.Fatalf("code %d", code)
+	}
+	_, msg, err := c.Read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b event.Batch
+	if err := json.Unmarshal(msg, &b); err != nil {
+		t.Fatal(err)
+	}
+	if b.Totals != (event.Totals{OK: 1, Mitigated: 1, EdgeError: 1}) || len(b.Events) != 3 || cnt.Records.Load() != 3 {
+		t.Fatalf("batch %+v records %d", b, cnt.Records.Load())
+	}
+	apis := map[string]int{}
+	for _, e := range b.Events {
+		apis[e.API]++
+	}
+	if apis["partner"] != 1 || apis["api"] != 2 {
+		t.Fatalf("apis %v", apis)
+	}
+	if code := post(t, srv, "/ingest?format=syslog", testutil.Gzip(body)); code != http.StatusBadRequest {
+		t.Fatalf("unknown format: %d", code)
+	}
+	if code := post(t, srv, "/ingest?format=generic", testutil.Gzip(line(""))); code != http.StatusBadRequest {
+		t.Fatalf("logpush line as generic: %d", code)
+	}
+}
+
+func TestPublicConfig(t *testing.T) {
+	t.Parallel()
+	srv, _, _ := setup(t)
+	resp, b := get(t, srv.URL+"/config.json")
+	if resp.StatusCode != 200 || resp.Header.Get("Cache-Control") != "no-cache" || resp.Header.Get("Content-Type") != "application/json" {
+		t.Fatalf("%d %v", resp.StatusCode, resp.Header)
+	}
+	want := `{"title":"Specter","version":"v1.2.3","apis":[{"name":"partner","label":"Partner API","host":"api.example.com"},{"name":"api","label":"API","host":"api.example.com"},{"name":"payments","label":"payments","host":"payments.example.com"}],"links":[],` +
+		`"origin":{"lat":38.9,"lon":-77.4,"label":"us-east-1"},"views":[{"name":"US","bounds":[[-128,23],[-65,50]]}],` +
+		`"drilldowns":[{"label":"Logs","url":"https://logs.example.com/?host={host}"}]}`
+	if string(b) != want {
+		t.Fatalf("got  %s\nwant %s", b, want)
+	}
+	for _, p := range []string{"/config%2Ejson", "/config.json/"} {
+		if resp, _ := get(t, srv.URL+p); resp.StatusCode != http.StatusNotFound {
+			t.Errorf("%s: %d", p, resp.StatusCode)
+		}
+	}
+}
+
+func TestLagIgnoresMissingTimestamps(t *testing.T) {
+	t.Parallel()
+	srv, _, c := setup(t)
+	if code := post(t, srv, "/ingest", testutil.Gzip(line(""))); code != http.StatusNoContent {
+		t.Fatalf("code %d", code)
+	}
+	if lag := c.LogpushLagMs.Load(); lag != 0 {
+		t.Fatalf("lag %d ms for a batch with no timestamps", lag)
+	}
+}

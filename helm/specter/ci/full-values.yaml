@@ -1,0 +1,78 @@
+# Every optional feature on, for CI rendering checks (helm template | kubeconform).
+image:
+  tag: v0.0.0-ci
+imagePullSecrets:
+  - name: registry-pull
+config:
+  apis:
+    - name: partner
+      label: Partner API
+      hosts: [api.example.com]
+      pathPrefixes: [/v3/]
+    - name: api
+      label: API
+      hosts: [api.example.com, www.example.com]
+  origin: {lat: 38.9, lon: -77.4, label: us-east-1}
+  views:
+    - name: US
+      bounds: [[-128, 23], [-65, 50]]
+  drilldowns:
+    - label: Logs
+      url: "https://logs.example.com/?host={host}&from={from}&to={to}"
+  identityHeader: X-Auth-Request-Email
+  maxViewers: 100
+  perViewer: 3
+existingSecret: specter-secrets
+instantLogs:
+  zoneId: 0123456789abcdef0123456789abcdef
+extraEnv:
+  - name: OTEL_EXPORTER_OTLP_METRICS_ENDPOINT
+    value: http://otel-collector.otel:4318/v1/metrics
+ingress:
+  enabled: true
+  className: nginx
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+  hosts:
+    - host: specter.example.com
+      paths: [{path: /, pathType: Prefix}]
+  tls:
+    - secretName: specter-tls
+      hosts: [specter.example.com]
+cloudflared:
+  enabled: true
+  existingSecret: specter-cloudflared
+  autoscaling:
+    minReplicas: 3
+    maxReplicas: 9
+    targetMemoryUtilizationPercentage: 80
+    hpa: {enabled: true}
+  podAnnotations: {example.com/scrape: "true"}
+  podLabels: {team: example}
+  nodeSelector: {kubernetes.io/os: linux}
+  tolerations:
+    - {key: dedicated, operator: Equal, value: specter, effect: NoSchedule}
+  priorityClassName: example-priority
+grafanaAlerts:
+  enabled: true
+  namespace: monitoring
+  receiver: example-contact-point
+  datasourceUid: example-prometheus
+  labels: {team: example}
+grafanaDashboard:
+  enabled: true
+  namespace: monitoring
+  annotations: {k8s-sidecar-target-directory: /tmp/dashboards/specter}
+podAnnotations: {example.com/scrape: "false"}
+podLabels: {team: example}
+priorityClassName: example-priority
+karpenter: {doNotDisrupt: true}
+nodeSelector: {kubernetes.io/os: linux}
+tolerations:
+  - {key: dedicated, operator: Equal, value: specter, effect: NoSchedule}
+affinity:
+  nodeAffinity:
+    preferredDuringSchedulingIgnoredDuringExecution:
+      - weight: 1
+        preference:
+          matchExpressions: [{key: kubernetes.io/arch, operator: In, values: [arm64]}]

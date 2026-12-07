@@ -1,0 +1,8 @@
+/specter
+.terraform/
+*.tfstate*
+tfplan
+plan.txt
+
+# Local white-label configs
+*.local.json

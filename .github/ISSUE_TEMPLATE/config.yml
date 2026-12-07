@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Question or help
+    url: https://github.com/linq-team/specter/discussions/categories/q-a
+    about: Ask how to deploy, configure or use Specter.
+  - name: Idea or open-ended proposal
+    url: https://github.com/linq-team/specter/discussions/categories/ideas
+    about: Talk an idea through before it becomes a feature request.
+  - name: Security vulnerability
+    url: https://github.com/linq-team/specter/security/advisories/new
+    about: Report it privately. Please do not open a public issue.

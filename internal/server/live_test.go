@@ -1,0 +1,65 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http/httptest"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/linq-team/specter/internal/event"
+	"github.com/linq-team/specter/internal/hub"
+	"github.com/linq-team/specter/internal/metrics"
+	"github.com/linq-team/specter/internal/summary"
+	"github.com/linq-team/specter/internal/testutil"
+)
+
+// While Instant Logs is fresh, Logpush still counts but only Live reaches viewers.
+func TestLiveMutesLogpushArcs(t *testing.T) {
+	t.Parallel()
+	h, cnt := hub.New(10, 5, time.Hour, hub.Identity("", false)), &metrics.Counters{}
+	live := NewLive(h, cnt, testCfg.API)
+	srv := httptest.NewServer(handler(h, fstest.MapFS{}, cnt, summary.New(1000, 1000), live))
+	t.Cleanup(srv.Close)
+	c, ctx := viewer(t, srv, h)
+
+	var rec event.Record
+	if err := json.Unmarshal([]byte(line(fmt.Sprintf(`,"EdgeStartTimestamp":%d`, time.Now().UnixNano()))), &rec); err != nil {
+		t.Fatal(err)
+	}
+	live.Add(rec, 3)
+	var old event.Record
+	json.Unmarshal([]byte(line(`,"EdgeStartTimestamp":1`)), &old)
+	live.Add(old, 1) // a straggler: dropped
+	if cnt.LiveRecords.Load() != 1 || cnt.LiveLate.Load() != 1 {
+		t.Fatalf("drawn %d late %d", cnt.LiveRecords.Load(), cnt.LiveLate.Load())
+	}
+	if code := post(t, srv, "/ingest", testutil.Gzip(line(fmt.Sprintf(`,"EdgeStartTimestamp":%d`, time.Now().Add(-time.Second).UnixNano())))); code != 204 {
+		t.Fatalf("code %d", code)
+	}
+	if cnt.Batches.Load() != 1 {
+		t.Fatal("logpush batch not counted")
+	}
+	if lag := cnt.LogpushLagMs.Load(); lag < 1000 || lag > 60000 {
+		t.Fatalf("logpush lag %d", lag)
+	}
+	rctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go live.Run(rctx)
+	_, msg, err := c.Read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b event.Batch
+	if err := json.Unmarshal(msg, &b); err != nil {
+		t.Fatal(err)
+	}
+	if len(b.Events) != 1 || b.Totals != (event.Totals{OK: 3}) || !b.Live {
+		t.Fatalf("first message should be the live batch, got %+v", b)
+	}
+	if (*Live)(nil).Fresh() {
+		t.Fatal("nil Live must not be fresh")
+	}
+}

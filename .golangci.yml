@@ -1,0 +1,48 @@
+version: "2"
+
+linters:
+  # On top of the standard set: errcheck, govet, ineffassign, staticcheck, unused.
+  enable:
+    - bodyclose
+    - contextcheck
+    - errorlint
+    - gocritic
+    - misspell
+    - nilerr
+    - prealloc
+    - revive
+    - unparam
+  settings:
+    errcheck:
+      # A failed write to a client or a close on the way out has no one left to tell.
+      exclude-functions:
+        - (net/http.ResponseWriter).Write
+        - (*github.com/coder/websocket.Conn).Close
+        - (*github.com/coder/websocket.Conn).CloseNow
+        - (hash.Hash).Write
+        - (*compress/gzip.Writer).Write
+    revive:
+      rules:
+        - name: exported
+        - name: package-comments
+        - name: var-naming
+        - name: indent-error-flow
+        - name: errorf
+        - name: unused-parameter
+  exclusions:
+    presets:
+      - std-error-handling
+    rules:
+      - path: _test\.go
+        linters: [bodyclose, errcheck, prealloc, unparam]
+      # web/ is the page; its one Go export is documented by the package comment.
+      - path: ^web/
+        linters: [revive]
+      # coder/websocket closes the handshake response itself.
+      - text: response body must be closed
+        source: websocket\.Dial
+        linters: [bodyclose]
+
+formatters:
+  enable:
+    - gofmt

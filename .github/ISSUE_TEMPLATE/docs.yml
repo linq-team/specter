@@ -1,0 +1,23 @@
+name: Docs issue
+description: Something in the docs is wrong, missing or hard to follow.
+labels: [documentation, area/docs, needs-triage]
+body:
+  - type: input
+    id: page
+    attributes:
+      label: Page
+      description: File path or link.
+      placeholder: docs/operations.md
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What is wrong or missing
+    validations:
+      required: true
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: Suggested fix
+      description: Optional. Wording, an example, or what you expected to find.

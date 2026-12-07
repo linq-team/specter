@@ -1,0 +1,24 @@
+apiVersion: v2
+name: specter
+description: Live map of HTTP traffic arcs from clients through edge locations to your origin
+type: application
+home: https://github.com/linq-team/specter
+icon: https://raw.githubusercontent.com/linq-team/specter/main/docs/img/icon.svg
+sources:
+  - https://github.com/linq-team/specter
+keywords: [cloudflare, logpush, traffic, map, observability, cdn]
+maintainers:
+  - name: linq-team
+    url: https://github.com/linq-team
+# preStop sleep needs Kubernetes 1.30.
+kubeVersion: ">=1.30.0-0"
+# release-please bumps both on release (the end-of-line markers). release.yml sets them at publish:
+# tags publish 1.2.3 (appVersion 1.2.3), main publishes <next patch>-main.<run> (appVersion
+# sha-<12>), and adds the artifacthub.io/images annotation. appVersion is also the default image tag.
+version: 0.0.0 # x-release-please-version
+appVersion: "0.0.0" # x-release-please-version
+annotations:
+  artifacthub.io/license: MIT
+  artifacthub.io/links: |
+    - name: Documentation
+      url: https://github.com/linq-team/specter/tree/main/docs

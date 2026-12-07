@@ -1,0 +1,21 @@
+{
+  "title": "Specter",
+  "apis": [
+    {"name": "partner", "label": "Partner API", "hosts": ["api.example.com"], "pathPrefixes": ["/v3/"]},
+    {"name": "api", "label": "API", "hosts": ["api.example.com", "www.example.com"]},
+    {"name": "other", "label": "Everything else", "hosts": ["*"]}
+  ],
+  "links": [
+    {"label": "Status page", "url": "https://status.example.com/"},
+    {"label": "Runbook", "url": "https://wiki.example.com/runbooks/api"}
+  ],
+  "origin": {"lat": 38.9, "lon": -77.4, "label": "us-east-1"},
+  "views": [{"name": "US", "bounds": [[-128, 23], [-65, 50]]}],
+  "drilldowns": [
+    {"label": "Search logs", "url": "https://logs.example.com/search?host={host}&path={path}&from={from}&to={to}"}
+  ],
+  "identityHeader": "",
+  "trustForwardedFor": false,
+  "maxViewers": 200,
+  "perViewer": 5
+}

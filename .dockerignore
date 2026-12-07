@@ -1,0 +1,10 @@
+# Allowlist: only the Go sources enter the build context. Everything else (local Terraform state,
+# editor and tool directories, docs, examples) stays out even when it is untracked.
+*
+!go.mod
+!go.sum
+!cmd/
+!internal/
+!web/
+!scripts/send-sample/
+**/*_test.go

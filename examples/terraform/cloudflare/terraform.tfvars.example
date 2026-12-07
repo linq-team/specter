@@ -1,0 +1,24 @@
+# Copy to terraform.tfvars and fill in. Keep secrets out of git: pass ingest_token via
+# TF_VAR_ingest_token or a secrets manager instead of this file.
+account_id    = "0123456789abcdef0123456789abcdef"
+zone_id       = "fedcba9876543210fedcba9876543210"
+hostname      = "specter.example.com"
+logpush_hosts = ["api.example.com", "www.example.com"]
+
+# ingest_token = "set via TF_VAR_ingest_token, same value as SPECTER_INGEST_TOKEN"
+
+tunnel = {
+  enabled = true
+  service = "http://specter.specter.svc.cluster.local:8080"
+}
+
+viewer_access = {
+  enabled       = true
+  email_domains = ["example.com"]
+  emails        = ["contractor@example.org"]
+}
+
+ingest_service_token = { enabled = true }
+access_team_name     = "example"
+
+alert_email = "oncall@example.com"

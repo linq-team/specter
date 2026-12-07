@@ -1,0 +1,61 @@
+{{- $cf := .Values.cloudflared }}
+{{- $as := $cf.autoscaling }}
+{{- if and $cf.enabled (or $as.hpa.enabled $as.keda.enabled) }}
+{{- if and $as.hpa.enabled $as.keda.enabled }}
+{{- fail "cloudflared.autoscaling: enable either hpa or keda, not both (KEDA creates its own HPA)" }}
+{{- end }}
+{{- if gt (int $as.minReplicas) (int $as.maxReplicas) }}
+{{- fail "cloudflared.autoscaling.minReplicas must not exceed maxReplicas" }}
+{{- end }}
+{{- $metrics := dict "cpu" $as.targetCPUUtilizationPercentage "memory" $as.targetMemoryUtilizationPercentage }}
+{{- if not (or $as.targetCPUUtilizationPercentage $as.targetMemoryUtilizationPercentage (and $as.keda.enabled $as.keda.triggers)) }}
+{{- fail "cloudflared.autoscaling: set targetCPUUtilizationPercentage, targetMemoryUtilizationPercentage or (with keda) triggers" }}
+{{- end }}
+{{- $name := printf "%s-cloudflared" (include "specter.fullname" .) }}
+{{- if $as.hpa.enabled }}
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+{{- else }}
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+{{- end }}
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "specter.labels" . | nindent 4 }}
+    app.kubernetes.io/component: cloudflared
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: {{ $name }}
+  {{- if $as.hpa.enabled }}
+  minReplicas: {{ $as.minReplicas }}
+  maxReplicas: {{ $as.maxReplicas }}
+  metrics:
+    {{- range $resource, $target := $metrics }}
+    {{- if $target }}
+    - type: Resource
+      resource:
+        name: {{ $resource }}
+        target: { type: Utilization, averageUtilization: {{ $target }} }
+    {{- end }}
+    {{- end }}
+  {{- else }}
+  minReplicaCount: {{ $as.minReplicas }}
+  maxReplicaCount: {{ $as.maxReplicas }}
+  pollingInterval: {{ $as.keda.pollingInterval }}
+  triggers:
+    {{- range $resource, $target := $metrics }}
+    {{- if $target }}
+    - type: {{ $resource }}
+      metricType: Utilization
+      metadata: { value: {{ $target | toString | quote }} }
+    {{- end }}
+    {{- end }}
+    {{- with $as.keda.triggers }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- end }}
+{{- end }}

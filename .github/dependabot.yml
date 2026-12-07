@@ -1,0 +1,36 @@
+version: 2
+# One grouped PR per ecosystem per week. cooldown skips releases younger than 7 days, and the
+# commit-message settings give Conventional Commit titles such as "chore(deps): bump ...".
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
+    commit-message: { prefix: chore, include: scope }
+    groups: { go: { patterns: ["*"] } }
+  # The Dockerfile, and the cloudflared image in the chart's values.yaml. The helm ecosystem cannot
+  # rewrite a tag@digest pin; docker updates the tag and the digest together.
+  - package-ecosystem: docker
+    directories: [/, /helm/specter]
+    schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
+    commit-message: { prefix: chore, include: scope }
+    groups: { docker: { patterns: ["*"] } }
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
+    commit-message: { prefix: ci, include: scope }
+    groups: { actions: { patterns: ["*"] } }
+  - package-ecosystem: npm
+    directory: /e2e
+    schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
+    commit-message: { prefix: chore, include: scope }
+    groups: { e2e: { patterns: ["*"] } }
+  - package-ecosystem: terraform
+    directory: /examples/terraform/cloudflare
+    schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
+    commit-message: { prefix: chore, include: scope }
+    groups: { terraform: { patterns: ["*"] } }

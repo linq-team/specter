@@ -1,0 +1,31 @@
+# Local trial: `docker compose up --build`, then open http://localhost:8080.
+# The sender posts one batch of fake Logpush records; rerun it with `docker compose run --rm sender`.
+x-hardening: &hardening
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  specter:
+    build: .
+    image: specter:local
+    <<: *hardening
+    ports: ["127.0.0.1:8080:8080"]
+    environment:
+      SPECTER_CONFIG: /etc/specter/config.json
+      SPECTER_INGEST_TOKEN: ${SPECTER_INGEST_TOKEN:-}
+      # Local trial only: accepts /ingest without a token when SPECTER_INGEST_TOKEN is empty.
+      # Never set this on a reachable deployment.
+      SPECTER_ALLOW_OPEN_INGEST: "1"
+    volumes:
+      - ./examples/config.example.json:/etc/specter/config.json:ro
+
+  sender:
+    build: { context: ., target: sender }
+    image: specter-sender:local
+    <<: *hardening
+    command: ["http://specter:8080/ingest", "500"]
+    environment:
+      SPECTER_INGEST_TOKEN: ${SPECTER_INGEST_TOKEN:-} # sent as a Bearer token when set
+    depends_on: [specter]
+    restart: on-failure # specter may not be listening yet on the first try

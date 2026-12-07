@@ -1,0 +1,20 @@
+# Shared sink: load it next to one source config, e.g. vector -c specter.yaml -c nginx.yaml.
+# Posts every *_to_specter transform's events to Specter's generic ingest.
+
+sinks:
+  specter:
+    type: http
+    inputs: ["*_to_specter"]
+    uri: "${SPECTER_URL:?set SPECTER_URL, e.g. https://specter.example.com}/ingest?format=generic"
+    method: post
+    compression: gzip
+    encoding:
+      codec: json
+    framing:
+      method: newline_delimited
+    batch:
+      max_events: 1000
+      timeout_secs: 1
+    auth:
+      strategy: bearer
+      token: "${SPECTER_INGEST_TOKEN:-}"

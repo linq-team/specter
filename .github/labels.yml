@@ -1,0 +1,58 @@
+# Label definitions. Apply with scripts/sync-labels.sh (safe to rerun).
+- name: bug
+  color: d73a4a
+  description: Something is not working
+- name: enhancement
+  color: a2eeef
+  description: New feature or request
+- name: documentation
+  color: 0075ca
+  description: Docs are missing, wrong or unclear
+- name: question
+  color: d876e3
+  description: Needs an answer rather than a code change
+- name: needs-triage
+  color: fbca04
+  description: New, not yet looked at by a maintainer
+- name: needs-info
+  color: fef2c0
+  description: Waiting on the reporter; closes after 30 days without a reply
+- name: stale
+  color: ededed
+  description: needs-info issue with no reply; closes in 7 days
+- name: good first issue
+  color: 7057ff
+  description: Small and well scoped, a good place to start
+- name: help wanted
+  color: 008672
+  description: Maintainers would welcome a pull request
+- name: breaking
+  color: b60205
+  description: Changes config, env vars, endpoints, chart values or log messages incompatibly
+- name: dependencies
+  color: 0366d6
+  description: Dependency updates
+- name: area/web
+  color: c5def5
+  description: The page in web/
+- name: area/ingest
+  color: c5def5
+  description: Logpush ingest and event parsing
+- name: area/helm
+  color: c5def5
+  description: Helm chart
+- name: area/docker
+  color: c5def5
+  description: Dockerfile and compose
+- name: area/vector
+  color: c5def5
+  description: Vector example configs
+- name: area/terraform
+  color: c5def5
+  description: Cloudflare Terraform example
+- name: area/docs
+  color: c5def5
+  description: Documentation
+- name: area/ci
+  color: c5def5
+  description: Workflows, build and release tooling

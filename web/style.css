@@ -1,0 +1,115 @@
+:root {
+  color-scheme: dark;
+  --bg: #0b0e14;
+  --fg: #e6e6e6;
+  --muted: #8a93a6;
+  --glass: rgb(11 14 20 / 0.95);
+  --raised: #1c2333;
+  --line: #56627a;
+  --edge: #2b3446;
+  --err: #e6337a;
+  --wall-label: #c3cad8;
+  --wall-hot: #f3a6c4;
+  --vh: 100vh; /* browsers without dvh: the URL bar may cover the bottom */
+}
+@supports (height: 100dvh) { :root { --vh: 100dvh; } }
+[hidden] { display: none !important; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font: 14px/1.4 system-ui, sans-serif; }
+:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
+legend, #panel h2, #card h3, #kiosk span, #kiosk-hot p { text-transform: uppercase; letter-spacing: .05em; }
+.muted, legend, #status, .tag, .hot-row :is(em, small), #panel h2, #card h3 { color: var(--muted); }
+.btn { background: var(--raised); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; font: inherit; cursor: pointer; }
+.btn[aria-pressed="true"] { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+.swatch { width: 10px; height: 10px; border-radius: 50%; display: inline-block; background: var(--c); }
+.count { margin-left: auto; font-variant-numeric: tabular-nums; }
+
+#map, #fx { position: absolute; inset: 0; }
+#fx { width: 100%; height: 100%; pointer-events: none; }
+#panel, #card { position: absolute; top: 16px; max-height: calc(var(--vh) - 32px); overflow: auto; box-sizing: border-box; background: var(--glass); padding: 12px 16px; border-radius: 8px; }
+
+#panel { left: 16px; min-width: 252px; }
+#panel h1 { font-size: 16px; margin: 0 0 4px; }
+#panel h2 { font-size: 13px; margin: 12px 0 4px; font-weight: normal; }
+#panel summary { margin-top: 8px; color: var(--muted); cursor: pointer; }
+#tv-link { float: right; font-size: 12px; font-weight: normal; line-height: 22px; }
+#tv-link, #links a { color: var(--muted); }
+:is(#tv-link, #links a):is(:hover, :focus-visible) { color: var(--fg); }
+#links { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; }
+#status { margin: 0 0 8px; }
+fieldset { border: 0; padding: 0; margin: 8px 0 0; }
+legend { font-size: 13px; }
+label { display: flex; gap: 8px; align-items: center; }
+#views { display: flex; gap: 6px; flex-wrap: wrap; }
+#views legend { width: 100%; }
+#outcomes .count { flex: none; white-space: nowrap; } /* "--" must not break onto two lines in the phone grid */
+#outcomes.stale .count { color: var(--muted); } /* disconnected or no fresh summary */
+#hot-note, .hint { margin: 0 0 2px; font-size: 13px; }
+#hot-note:empty { display: none; }
+#hot-list { list-style: none; margin: 0; padding: 0; max-width: 300px; }
+.hot-row { display: block; width: 100%; text-align: left; background: none; color: var(--fg); border: 0; border-left: 2px solid var(--err); padding: 8px 6px; margin: 2px 0; font: inherit; font-size: 13px; line-height: 1.35; cursor: pointer; }
+.hot-row:hover { background: var(--raised); }
+.hot-row em { font-style: normal; }
+.hot-row small { display: block; font-size: 12px; }
+
+#card { right: 16px; width: 320px; border: 1px solid var(--edge); font-size: 13px; }
+#card h2 { margin: 0 0 4px; padding-right: 32px; font-size: 15px; font-weight: 600; }
+#card h3 { font-size: 12px; font-weight: normal; margin: 10px 0 2px; }
+#card ul { list-style: none; margin: 0; padding: 0; }
+#card li { display: flex; gap: 8px; align-items: center; }
+#card p { margin: 6px 0; }
+#card a { color: #3fe0d0; }
+#card code { min-width: 0; overflow-wrap: anywhere; font-size: 12px; }
+#card pre { background: #151b27; padding: 6px 8px; border-radius: 4px; margin: 4px 0; white-space: pre-wrap; font-size: 12px; }
+#card-close { position: absolute; top: 8px; right: 8px; width: 32px; height: 32px; background: none; color: var(--fg); border: 0; font-size: 20px; cursor: pointer; }
+#copy-recipe { margin-left: 8px; }
+.spark { display: block; max-width: 100%; }
+
+@media (pointer: coarse) {
+  #panel label, .btn, #panel summary, .hot-row { min-height: 44px; }
+  #panel summary { line-height: 44px; }
+  #card-close { width: 44px; height: 44px; top: 4px; right: 4px; }
+}
+/* Phones: counters in two columns, so they stay visible without the panel covering the map. */
+@media (max-width: 600px), (max-height: 500px) {
+  #outcomes { display: grid; grid-template-columns: 1fr 1fr; column-gap: 16px; }
+  #outcomes label { font-size: 13px; line-height: 1.2; }
+}
+/* Phones in portrait: panel across the top, card as a bottom sheet that leaves the map visible. */
+@media (max-width: 600px) {
+  #panel { right: 16px; max-height: calc(var(--vh) * 0.5); }
+  #card { top: auto; left: 0; right: 0; bottom: 0; width: auto; max-height: calc(var(--vh) * 0.45); border-radius: 12px 12px 0 0; }
+  .card-open .maplibregl-ctrl-bottom-right { display: none; } /* it sat on the card text */
+}
+/* Phones in landscape: both boxes keep to the sides and fit the short screen. */
+@media (max-height: 500px) {
+  #panel, #card { top: 8px; max-height: calc(var(--vh) - 16px); }
+  #panel { left: 8px; max-width: 44vw; min-width: 0; padding: 8px 12px; }
+  #card { right: 8px; width: min(320px, 45vw); }
+}
+
+/* Kiosk (?kiosk=1): no panel, big counters along the bottom for a TV across the room. */
+.kiosk #panel { display: none; }
+.kiosk.idle, .kiosk.idle * { cursor: none !important; }
+.kiosk .maplibregl-ctrl-bottom-right { top: 0; bottom: auto; } /* keep attribution clear of the strip */
+#kiosk-dock { position: absolute; left: 0; right: 0; bottom: 0; font-variant-numeric: tabular-nums; }
+#kiosk-strip, #kiosk-hot > div { display: flex; gap: clamp(12px, 3vw, 64px); }
+#kiosk-dock > * { padding-inline: clamp(16px, 3vw, 56px); }
+#kiosk-strip > div, #kiosk-hot > div > div { display: flex; flex-direction: column; min-width: 0; }
+#kiosk-dock span { color: var(--wall-label); white-space: nowrap; }
+#kiosk-hot { padding-block: .3em .4em; background: rgb(0 0 0 / 0.6); }
+#kiosk-hot :is(p, b) { color: var(--wall-hot); }
+#kiosk-hot p { margin: 0 0 .2em; font-size: clamp(14px, 2.4vh, 32px); }
+#kiosk-hot > div > div { flex: none; }
+#kiosk-hot > div > div:nth-child(4) { flex: 0 1 auto; } /* only the network name, the one long value, shrinks and ellipsizes */
+#kiosk-hot b { font-size: clamp(18px, 4vh, 64px); line-height: 1.1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#kiosk-hot span { font-size: clamp(12px, 2vh, 28px); }
+#kiosk-strip { height: clamp(72px, 12vh, 180px); box-sizing: border-box; align-items: center; background: rgb(0 0 0 / 0.75); }
+#kiosk-strip :is(b, time) { font-size: clamp(22px, 5vh, 80px); line-height: 1.05; color: var(--c, #fff); }
+#kiosk-strip span { font-size: clamp(14px, 2.4vh, 32px); }
+#kiosk-strip.stale b { color: var(--muted); }
+#kiosk-when { margin-left: auto; align-items: flex-end; }
+#kiosk-banner { position: absolute; top: clamp(12px, 3vh, 48px); left: 50%; transform: translateX(-50%); max-width: calc(100% - 32px); box-sizing: border-box; padding: .4em 1em; border-radius: 8px; background: #2a2414; border: 2px solid #ffc857; color: #ffe2a3; font-size: clamp(16px, 3.5vh, 56px); font-weight: 600; text-align: center; }
+@media (max-width: 600px) {
+  #kiosk-strip, #kiosk-hot > div { flex-wrap: wrap; gap: 4px 16px; }
+  #kiosk-strip { height: auto; padding-block: 8px; }
+}

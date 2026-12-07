@@ -1,0 +1,19 @@
+# cloudflared scaled by KEDA with an extra trigger and custom spread constraints.
+existingSecret: specter
+cloudflared:
+  enabled: true
+  existingSecret: specter-cloudflared
+  autoscaling:
+    keda:
+      enabled: true
+      triggers:
+        - type: cron
+          metadata: {timezone: Etc/UTC, start: 0 8 * * 1-5, end: 0 18 * * 1-5, desiredReplicas: "4"}
+  topologySpreadConstraints:
+    - maxSkew: 1
+      topologyKey: topology.kubernetes.io/zone
+      whenUnsatisfiable: DoNotSchedule
+      labelSelector:
+        matchLabels: {app.kubernetes.io/instance: specter, app.kubernetes.io/component: cloudflared}
+grafanaAlerts:
+  enabled: true

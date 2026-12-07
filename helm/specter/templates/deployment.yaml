@@ -1,0 +1,80 @@
+{{- if not (or .Values.existingSecret .Values.allowOpenIngest) }}
+{{- fail "existingSecret is required: create a Secret with key SPECTER_INGEST_TOKEN and set existingSecret to its name. To run without an ingest token (anyone who reaches the service can POST /ingest), set allowOpenIngest=true." }}
+{{- end }}
+{{- if and .Values.instantLogs.zoneId (not .Values.existingSecret) }}
+{{- fail "instantLogs.zoneId needs existingSecret with key CLOUDFLARE_INSTANT_LOGS_TOKEN" }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "specter.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "specter.labels" . | nindent 4 }}
+    app.kubernetes.io/component: app
+spec:
+  # Exactly one hub: viewers and ingest live in its memory. Never autoscale this Deployment.
+  replicas: 1
+  # Surge so the map stays up during a rollout. Instant Logs allows one session per zone, so for
+  # the overlap the old and new pod can knock each other's session; the loser falls back to Logpush.
+  strategy: { type: RollingUpdate, rollingUpdate: { maxSurge: 1, maxUnavailable: 0 } }
+  selector:
+    matchLabels:
+      {{- include "specter.selector" (list . "app") | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        {{- /* The data only: the ConfigMap's labels carry the chart version. */}}
+        checksum/config: {{ .Values.config | toJson | sha256sum }}
+        {{- if .Values.karpenter.doNotDisrupt }}
+        karpenter.sh/do-not-disrupt: "true"
+        {{- end }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- /* No version or chart labels: only the image, config or pod spec may restart the pod
+      (and blank its in-memory state), not a chart version bump alone. */}}
+      labels:
+        {{- include "specter.selector" (list . "app") | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- with include "specter.scheduling" (list . .Values) | trim }}{{ . | nindent 6 }}{{ end }}
+      automountServiceAccountToken: false
+      securityContext: {{- include "specter.podSecurity" . | nindent 8 }}
+      containers:
+        - name: specter
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports: [{ containerPort: 8080, name: http }]
+          env:
+            - name: SPECTER_CONFIG
+              value: /etc/specter/config.json
+            {{- /* A configured token always wins over allowOpenIngest. */}}
+            {{- if .Values.existingSecret }}
+            - name: SPECTER_INGEST_TOKEN
+              valueFrom: { secretKeyRef: { name: {{ .Values.existingSecret }}, key: SPECTER_INGEST_TOKEN } }
+            {{- else }}
+            - name: SPECTER_ALLOW_OPEN_INGEST
+              value: "1"
+            {{- end }}
+            {{- with .Values.instantLogs.zoneId }}
+            - name: CLOUDFLARE_INSTANT_LOGS_TOKEN
+              valueFrom: { secretKeyRef: { name: {{ $.Values.existingSecret }}, key: CLOUDFLARE_INSTANT_LOGS_TOKEN } }
+            - name: CLOUDFLARE_ZONE_ID
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          volumeMounts:
+            - { name: config, mountPath: /etc/specter, readOnly: true }
+          lifecycle: { preStop: { sleep: { seconds: 5 } } }
+          readinessProbe: { httpGet: { path: /healthz, port: http }, periodSeconds: 5 }
+          livenessProbe: { httpGet: { path: /healthz, port: http }, periodSeconds: 15 }
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          securityContext: {{- include "specter.containerSecurity" . | nindent 12 }}
+      volumes:
+        - name: config
+          configMap: { name: {{ include "specter.fullname" . }} }

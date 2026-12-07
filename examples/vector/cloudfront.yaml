@@ -1,0 +1,99 @@
+# Amazon CloudFront standard access logs (W3C, tab separated, default field order) -> Specter.
+# Run together with the shared sink: vector -c specter.yaml -c cloudfront.yaml
+# CloudFront writes gzipped logs to S3; an S3 event notification on the bucket feeds SQS, which Vector polls.
+# See README.md for the IAM policy, GeoIP databases, real-time logs and how to run the tests.
+
+enrichment_tables:
+  geoip_city:
+    type: mmdb
+    path: "${SPECTER_GEOIP_CITY_DB:-/etc/vector/geoip/city.mmdb}"
+  geoip_asn:
+    type: mmdb
+    path: "${SPECTER_GEOIP_ASN_DB:-/etc/vector/geoip/asn.mmdb}"
+
+sources:
+  cloudfront_logs:
+    type: aws_s3
+    region: "${AWS_REGION:?set AWS_REGION}"
+    compression: auto
+    sqs:
+      queue_url: "${CLOUDFRONT_LOGS_SQS_URL:?set CLOUDFRONT_LOGS_SQS_URL}"
+      delete_message: true
+
+transforms:
+  cloudfront_to_specter:
+    type: remap
+    inputs: [cloudfront_logs]
+    drop_on_abort: true
+    drop_on_error: true
+    source: |
+      line = string!(.message)
+      if starts_with(line, "#") { abort }
+      f = split(line, "\t")
+      if length(f) < 29 { abort }
+      # 000 = viewer went away before a response.
+      status = to_int!(f[8])
+      if status == 0 { abort }
+      host = string!(f[15])
+      if host == "-" { host = string!(f[6]) }
+
+      out = {"ts": string!(f[0]) + "T" + string!(f[1]) + "Z", "host": downcase(host), "path": string!(f[7]), "method": string!(f[5]), "status": status}
+      # x-edge-location is like LHR62-C2; the first 3 letters are the airport code.
+      colo = upcase(slice!(string!(f[2]), 0, 3))
+      if match(colo, r'^[A-Z]{3}$') { out.colo = colo }
+      # CloudFront got no usable response from the origin, or failed on its own.
+      if match(string!(f[28]), r'^(Origin\w*Error|SlowReaderOriginError|LimitExceeded|CapacityExceeded)$') { out.origin_status = 0 }
+
+      ip = f[4]
+      city = get_enrichment_table_record("geoip_city", {"ip": ip}) ?? {}
+      lat = city.location.latitude
+      lon = city.location.longitude
+      if !is_float(lat) || !is_float(lon) { abort }
+      out.lat = lat
+      out.lon = lon
+      asn = get_enrichment_table_record("geoip_asn", {"ip": ip}) ?? {}
+      if is_integer(asn.autonomous_system_number) { out.asn = asn.autonomous_system_number }
+      . = out
+
+tests:
+  - name: cloudfront hit with edge location, geo and asn
+    inputs:
+      - insert_at: cloudfront_to_specter
+        type: log
+        log_fields:
+          message: "2026-10-14\t15:06:07\tLHR62-C2\t2390\t89.160.20.112\tGET\td111111abcdef8.cloudfront.net\t/v1/users/42\t200\t-\tMozilla/5.0%20(X11;%20Linux%20x86_64)\tpage=2\t-\tHit\tSOX4xwn4XV6Q4rgb7XiVGOHms_BGlTAC4KyHmureZmBNrjGdRLiNIQ==\tapi.example.com\thttps\t23\t0.001\t-\tTLSv1.3\tTLS_AES_128_GCM_SHA256\tHit\tHTTP/2.0\t-\t-\t11040\t0.001\tHit\tapplication/json\t2390\t-\t-"
+    outputs:
+      - extract_from: cloudfront_to_specter
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(., {"ts": "2026-10-14T15:06:07Z", "host": "api.example.com", "path": "/v1/users/42", "method": "GET", "status": 200, "colo": "LHR", "lat": 58.4167, "lon": 15.6167, "asn": 29518})
+
+  - name: cloudfront origin connect error is an edge error
+    inputs:
+      - insert_at: cloudfront_to_specter
+        type: log
+        log_fields:
+          message: "2026-10-14\t15:06:08\tIAD89-P1\t512\t81.2.69.142\tPOST\td111111abcdef8.cloudfront.net\t/v1/orders\t502\t-\tcurl/8.10.1\t-\t-\tError\tk6WGMNkEzR5BEM_SaF47gjtX9zBDO2m349OY2an0QPEaUum1ZOLrow==\tapi.example.com\thttps\t180\t30.002\t-\tTLSv1.3\tTLS_AES_128_GCM_SHA256\tError\tHTTP/1.1\t-\t-\t50124\t30.002\tOriginConnectError\ttext/html\t1013\t-\t-"
+    outputs:
+      - extract_from: cloudfront_to_specter
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(., {"ts": "2026-10-14T15:06:08Z", "host": "api.example.com", "path": "/v1/orders", "method": "POST", "status": 502, "origin_status": 0, "colo": "IAD", "lat": 51.5142, "lon": -0.0931})
+
+  - name: cloudfront header lines, aborted requests and unknown ips are dropped
+    inputs:
+      - insert_at: cloudfront_to_specter
+        type: log
+        log_fields:
+          message: "#Fields: date time x-edge-location sc-bytes c-ip cs-method cs(Host) cs-uri-stem sc-status"
+      - insert_at: cloudfront_to_specter
+        type: log
+        log_fields:
+          message: "2026-10-14\t15:06:09\tFRA56-P5\t0\t81.2.69.142\tGET\td111111abcdef8.cloudfront.net\t/big.zip\t000\t-\tcurl/8.10.1\t-\t-\tError\tabc==\tapi.example.com\thttps\t90\t0.100\t-\tTLSv1.3\tTLS_AES_128_GCM_SHA256\tError\tHTTP/1.1\t-\t-\t50125\t-\tClientCommError\t-\t-\t-\t-"
+      - insert_at: cloudfront_to_specter
+        type: log
+        log_fields:
+          message: "2026-10-14\t15:06:10\tFRA56-P5\t100\t10.9.8.7\tGET\td111111abcdef8.cloudfront.net\t/\t200\t-\tcurl/8.10.1\t-\t-\tMiss\tdef==\tapi.example.com\thttps\t90\t0.100\t-\tTLSv1.3\tTLS_AES_128_GCM_SHA256\tMiss\tHTTP/1.1\t-\t-\t50126\t0.100\tMiss\ttext/html\t100\t-\t-"
+    no_outputs_from: [cloudfront_to_specter]

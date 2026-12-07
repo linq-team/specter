@@ -1,0 +1,8 @@
+# No ingest token: allowOpenIngest, fixed cloudflared replicas, no Karpenter annotation.
+allowOpenIngest: true
+karpenter: {doNotDisrupt: false}
+service: {type: LoadBalancer}
+cloudflared:
+  enabled: true
+  existingSecret: specter-cloudflared
+  replicas: 1

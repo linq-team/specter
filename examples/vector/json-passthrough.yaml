@@ -1,0 +1,125 @@
+# JSON access logs -> Specter, for proxies that already log JSON.
+# Run together with the shared sink: vector -c specter.yaml -c json-passthrough.yaml
+# Understands Traefik's JSON access log as is, and anything already shaped like Specter's generic
+# format plus a "client_ip" field (for example Envoy with the json_format in README.md).
+# GeoIP fills lat/lon/asn from client_ip unless the line already has lat/lon.
+
+enrichment_tables:
+  geoip_city:
+    type: mmdb
+    path: "${SPECTER_GEOIP_CITY_DB:-/etc/vector/geoip/city.mmdb}"
+  geoip_asn:
+    type: mmdb
+    path: "${SPECTER_GEOIP_ASN_DB:-/etc/vector/geoip/asn.mmdb}"
+
+sources:
+  json_logs:
+    type: file
+    include: ["${JSON_ACCESS_LOG:-/var/log/proxy/access.log}"]
+
+transforms:
+  json_to_specter:
+    type: remap
+    inputs: [json_logs]
+    drop_on_abort: true
+    drop_on_error: true
+    source: |
+      e = object!(parse_json!(string!(.message)))
+      ip = ""
+      out = {}
+      if exists(e.RequestHost) {
+        # Traefik: OriginStatus is 0 when no backend answered, which Specter reads as an edge error.
+        ip = string!(e.ClientHost)
+        out = {
+          "ts": string!(e.StartUTC),
+          "host": string!(e.RequestHost),
+          "path": split(string!(e.RequestPath), "?")[0],
+          "method": string!(e.RequestMethod),
+          "status": to_int!(e.DownstreamStatus),
+          "origin_status": to_int!(e.OriginStatus),
+        }
+      } else {
+        ip = to_string(e.client_ip) ?? ""
+        out = {"ts": e.ts, "host": string!(e.host), "status": to_int!(e.status)}
+        for_each(["path", "method", "origin_status", "colo", "asn", "blocked", "lat", "lon"]) -> |_i, k| {
+          v = get!(e, [k])
+          if v != null && v != "" && v != "-" { out = set!(out, [k], v) }
+        }
+      }
+      out.host = downcase(out.host)
+      if is_string(out.path) { out.path = split(string!(out.path), "?")[0] }
+
+      if !is_float(out.lat) || !is_float(out.lon) {
+        city = get_enrichment_table_record("geoip_city", {"ip": ip}) ?? {}
+        out.lat = city.location.latitude
+        out.lon = city.location.longitude
+        if !is_float(out.lat) || !is_float(out.lon) { abort }
+        asn = get_enrichment_table_record("geoip_asn", {"ip": ip}) ?? {}
+        if !exists(out.asn) && is_integer(asn.autonomous_system_number) { out.asn = asn.autonomous_system_number }
+      }
+      . = out
+
+tests:
+  - name: traefik json access log
+    inputs:
+      - insert_at: json_to_specter
+        type: log
+        log_fields:
+          message: '{"ClientAddr":"89.160.20.112:51234","ClientHost":"89.160.20.112","ClientPort":"51234","DownstreamContentSize":153,"DownstreamStatus":200,"Duration":12345678,"OriginContentSize":153,"OriginDuration":11000000,"OriginStatus":200,"Overhead":1345678,"RequestAddr":"api.example.com","RequestContentSize":0,"RequestCount":42,"RequestHost":"api.example.com","RequestMethod":"GET","RequestPath":"/v1/users/42?page=2","RequestPort":"-","RequestProtocol":"HTTP/2.0","RequestScheme":"https","RetryAttempts":0,"RouterName":"api@docker","ServiceName":"api@docker","StartLocal":"2026-10-14T15:06:07.123456789Z","StartUTC":"2026-10-14T15:06:07.123456789Z","entryPointName":"websecure","level":"info","msg":"","time":"2026-10-14T15:06:07Z"}'
+    outputs:
+      - extract_from: json_to_specter
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(., {"ts": "2026-10-14T15:06:07.123456789Z", "host": "api.example.com", "path": "/v1/users/42", "method": "GET", "status": 200, "origin_status": 200, "lat": 58.4167, "lon": 15.6167, "asn": 29518})
+
+  - name: traefik 502 with no backend answer
+    inputs:
+      - insert_at: json_to_specter
+        type: log
+        log_fields:
+          message: '{"ClientHost":"81.2.69.142","DownstreamStatus":502,"OriginStatus":0,"RequestHost":"api.example.com","RequestMethod":"POST","RequestPath":"/v1/orders","StartUTC":"2026-10-14T15:06:08Z"}'
+    outputs:
+      - extract_from: json_to_specter
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(., {"ts": "2026-10-14T15:06:08Z", "host": "api.example.com", "path": "/v1/orders", "method": "POST", "status": 502, "origin_status": 0, "lat": 51.5142, "lon": -0.0931})
+
+  - name: envoy json_format line with client_ip gets geo
+    inputs:
+      - insert_at: json_to_specter
+        type: log
+        log_fields:
+          message: '{"ts":"2026-10-14T15:06:09.000Z","host":"WWW.example.com","path":"/search?q=1","method":"GET","status":429,"origin_status":null,"client_ip":"2a02:d280::1"}'
+    outputs:
+      - extract_from: json_to_specter
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(., {"ts": "2026-10-14T15:06:09.000Z", "host": "www.example.com", "path": "/search", "method": "GET", "status": 429, "lat": 49.75, "lon": 15.0})
+
+  - name: line already in specter format passes through untouched
+    inputs:
+      - insert_at: json_to_specter
+        type: log
+        log_fields:
+          message: '{"ts":1791990367123,"host":"api.example.com","path":"/v1/users/42","method":"GET","status":403,"lat":51.5,"lon":-0.12,"colo":"LHR","asn":2856,"blocked":true}'
+    outputs:
+      - extract_from: json_to_specter
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(., {"ts": 1791990367123, "host": "api.example.com", "path": "/v1/users/42", "method": "GET", "status": 403, "lat": 51.5, "lon": -0.12, "colo": "LHR", "asn": 2856, "blocked": true})
+
+  - name: lines without a usable location or not json are dropped
+    inputs:
+      - insert_at: json_to_specter
+        type: log
+        log_fields:
+          message: '{"ClientHost":"10.0.0.7","DownstreamStatus":200,"OriginStatus":200,"RequestHost":"api.example.com","RequestMethod":"GET","RequestPath":"/ping","StartUTC":"2026-10-14T15:06:10Z"}'
+      - insert_at: json_to_specter
+        type: log
+        log_fields:
+          message: 'time="2026-10-14T15:06:10Z" level=info msg="Configuration loaded"'
+    no_outputs_from: [json_to_specter]

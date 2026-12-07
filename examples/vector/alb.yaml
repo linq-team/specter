@@ -1,0 +1,108 @@
+# AWS Application Load Balancer access logs -> Specter.
+# Run together with the shared sink: vector -c specter.yaml -c alb.yaml
+# ALB writes gzipped logs to S3; an S3 event notification on the bucket feeds SQS, which Vector polls.
+# See README.md for the IAM policy, GeoIP databases and how to run the tests.
+
+enrichment_tables:
+  geoip_city:
+    type: mmdb
+    path: "${SPECTER_GEOIP_CITY_DB:-/etc/vector/geoip/city.mmdb}"
+  geoip_asn:
+    type: mmdb
+    path: "${SPECTER_GEOIP_ASN_DB:-/etc/vector/geoip/asn.mmdb}"
+
+sources:
+  alb_logs:
+    type: aws_s3
+    region: "${AWS_REGION:?set AWS_REGION}"
+    compression: auto
+    sqs:
+      queue_url: "${ALB_LOGS_SQS_URL:?set ALB_LOGS_SQS_URL}"
+      delete_message: true
+
+transforms:
+  alb_to_specter:
+    type: remap
+    inputs: [alb_logs]
+    drop_on_abort: true
+    drop_on_error: true
+    source: |
+      # Fields up to actions_executed; ALB keeps appending fields at the end, so the tail is ignored.
+      f = parse_regex!(.message, r'^\S+ (?P<time>\S+) \S+ (?P<client>\S+) \S+ \S+ \S+ \S+ (?P<elb_status>\d{3}) (?P<target_status>\S+) \S+ \S+ "(?P<request>[^"]*)" "(?:[^"\\]|\\.)*" \S+ \S+ \S+ "[^"]*" "(?P<domain>[^"]*)" "[^"]*" \S+ \S+ "(?P<actions>[^"]*)"')
+      ip = parse_regex!(f.client, r'^\[?(?P<ip>.+?)\]?:\d+$').ip
+      req = split(f.request, " ")
+      url = parse_url(req[1]) ?? {}
+      host = url.host
+      if !is_string(host) || host == "" { host = f.domain }
+      if host == "-" { abort }
+      status = to_int!(f.elb_status)
+
+      out = {"ts": f.time, "host": downcase!(host), "status": status}
+      if is_string(url.path) { out.path = url.path }
+      if req[0] != "-" { out.method = req[0] }
+      # "-" means the ALB answered without a target response (5xx = edge error in Specter).
+      out.origin_status = to_int(f.target_status) ?? 0
+      out.blocked = status == 403 && contains(f.actions, "waf")
+
+      city = get_enrichment_table_record("geoip_city", {"ip": ip}) ?? {}
+      lat = city.location.latitude
+      lon = city.location.longitude
+      if !is_float(lat) || !is_float(lon) { abort }
+      out.lat = lat
+      out.lon = lon
+      asn = get_enrichment_table_record("geoip_asn", {"ip": ip}) ?? {}
+      if is_integer(asn.autonomous_system_number) { out.asn = asn.autonomous_system_number }
+      . = out
+
+tests:
+  - name: alb request with geo and asn
+    inputs:
+      - insert_at: alb_to_specter
+        type: log
+        log_fields:
+          message: 'https 2026-10-14T15:06:07.123456Z app/my-alb/50dc6c495c0c9188 89.160.20.112:46532 10.0.0.66:8080 0.000 0.012 0.000 200 200 34 366 "GET https://API.example.com:443/v1/users/42?page=2 HTTP/1.1" "curl/8.10.1" ECDHE-RSA-AES128-GCM-SHA256 TLSv1.2 arn:aws:elasticloadbalancing:us-east-1:123456789012:targetgroup/my-targets/73e2d6bc24d8a067 "Root=1-58337262-36d228ad5d99923122bbe354" "api.example.com" "arn:aws:acm:us-east-1:123456789012:certificate/12345678-1234-1234-1234-123456789012" 0 2026-10-14T15:06:07.110000Z "forward" "-" "-" "10.0.0.66:8080" "200" "-" "-" TID_1234abcd'
+    outputs:
+      - extract_from: alb_to_specter
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(., {"ts": "2026-10-14T15:06:07.123456Z", "host": "api.example.com", "path": "/v1/users/42", "method": "GET", "status": 200, "origin_status": 200, "blocked": false, "lat": 58.4167, "lon": 15.6167, "asn": 29518})
+
+  - name: alb 502 with no target response, ipv6 client, waf allowed it
+    inputs:
+      - insert_at: alb_to_specter
+        type: log
+        log_fields:
+          message: 'h2 2026-10-14T15:06:08.000001Z app/my-alb/50dc6c495c0c9188 2a02:d280::1:51234 - -1 -1 -1 502 - 120 272 "POST https://api.example.com:443/v1/orders HTTP/2.0" "Mozilla/5.0 \"quoted\"" ECDHE-RSA-AES128-GCM-SHA256 TLSv1.2 - "Root=1-58337262-36d228ad5d99923122bbe355" "api.example.com" "-" 0 2026-10-14T15:06:07.900000Z "waf,forward" "-" "-" "-" "-" "-" "-"'
+    outputs:
+      - extract_from: alb_to_specter
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(., {"ts": "2026-10-14T15:06:08.000001Z", "host": "api.example.com", "path": "/v1/orders", "method": "POST", "status": 502, "origin_status": 0, "blocked": false, "lat": 49.75, "lon": 15.0})
+
+  - name: alb waf block
+    inputs:
+      - insert_at: alb_to_specter
+        type: log
+        log_fields:
+          message: 'https 2026-10-14T15:06:09.5Z app/my-alb/50dc6c495c0c9188 81.2.69.142:40000 - -1 -1 -1 403 - 90 200 "GET https://api.example.com:443/admin HTTP/1.1" "sqlmap" ECDHE-RSA-AES128-GCM-SHA256 TLSv1.2 - "Root=1-58337262-36d228ad5d99923122bbe356" "api.example.com" "-" 0 2026-10-14T15:06:09.4Z "waf" "-" "-" "-" "-" "-" "-"'
+    outputs:
+      - extract_from: alb_to_specter
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.blocked, true)
+              assert_eq!(.status, 403)
+              assert_eq!(.lat, 51.5142)
+              assert_eq!(.lon, -0.0931)
+              assert!(!exists(.asn))
+              assert!(!exists(.colo))
+
+  - name: alb request from an ip with no geo is dropped
+    inputs:
+      - insert_at: alb_to_specter
+        type: log
+        log_fields:
+          message: 'https 2026-10-14T15:06:10.0Z app/my-alb/50dc6c495c0c9188 10.1.2.3:40000 10.0.0.66:8080 0.000 0.010 0.000 200 200 34 366 "GET https://api.example.com:443/health HTTP/1.1" "ELB-HealthChecker/2.0" - - arn:aws:elasticloadbalancing:us-east-1:123456789012:targetgroup/my-targets/73e2d6bc24d8a067 "-" "-" "-" 0 2026-10-14T15:06:10.0Z "forward" "-" "-" "10.0.0.66:8080" "200" "-" "-"'
+    no_outputs_from: [alb_to_specter]

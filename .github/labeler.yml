@@ -1,0 +1,25 @@
+# Path-based area labels for pull requests, applied by .github/workflows/labeler.yml.
+area/web:
+  - changed-files:
+      - any-glob-to-any-file: web/**
+area/ingest:
+  - changed-files:
+      - any-glob-to-any-file: [internal/ingest/**, internal/event/**, scripts/send-sample/**]
+area/helm:
+  - changed-files:
+      - any-glob-to-any-file: helm/**
+area/docker:
+  - changed-files:
+      - any-glob-to-any-file: [Dockerfile, docker-compose.yml, .dockerignore]
+area/vector:
+  - changed-files:
+      - any-glob-to-any-file: examples/vector/**
+area/terraform:
+  - changed-files:
+      - any-glob-to-any-file: examples/terraform/**
+area/docs:
+  - changed-files:
+      - any-glob-to-any-file: [docs/**, '*.md']
+area/ci:
+  - changed-files:
+      - any-glob-to-any-file: [.github/**, Makefile, scripts/*.sh, scripts/check-pins.py]

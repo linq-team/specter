@@ -1,0 +1,80 @@
+{{- if .Values.grafanaAlerts.enabled }}
+{{- $g := .Values.grafanaAlerts }}
+{{- $ns := .Release.Namespace }}
+{{- $name := include "specter.fullname" . }}
+{{- $id := include "specter.grafanaId" . }}
+{{- $uid := $id | sha256sum | trunc 10 }}
+{{- $rules := list
+  (dict "uid" (printf "specter-ingest-stalled-%s" $uid) "title" "SpecterIngestStalled" "for" "5m" "severity" "warning" "noData" "Alerting"
+    "summary" "Specter has received no ingest batches for about 10 minutes"
+    "description" "Check the specter pod logs and the log source feeding /ingest (for Logpush, the job's last_error)."
+    "expr" "sum(increase(specter_ingest_batches[10m]))" "threshold" 1)
+  (dict "uid" (printf "specter-down-%s" $uid) "title" "SpecterDown" "for" "3m" "severity" "critical" "noData" "OK"
+    "summary" "No specter pod is available"
+    "description" "The map is down. Check the specter pod and its rollout status."
+    "expr" (printf "kube_deployment_status_replicas_available{namespace=%q,deployment=%q}" $ns $name) "threshold" 1) }}
+{{- if .Values.cloudflared.enabled }}
+{{- $cf := .Values.cloudflared }}
+{{- $count := ternary $cf.autoscaling.minReplicas $cf.replicas (or $cf.autoscaling.hpa.enabled $cf.autoscaling.keda.enabled) }}
+{{- $min := max 1 (sub (int $count) 1) }}
+{{- $rules = append $rules (dict "uid" (printf "cloudflared-degraded-%s" $uid) "title" "CloudflaredDegraded" "for" "5m" "severity" "warning" "noData" "OK"
+    "summary" (printf "Fewer than %d cloudflared pods are available" $min)
+    "description" "Tunnel redundancy is lost. Check the cloudflared pods and the tunnel connectors in Cloudflare Zero Trust."
+    "expr" (printf "kube_deployment_status_replicas_available{namespace=%q,deployment=%q}" $ns (printf "%s-cloudflared" $name)) "threshold" $min) }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $id }}-grafana-alerts
+  namespace: {{ $g.namespace | default $ns }}
+  labels:
+    grafana_alert: "1"
+    {{- include "specter.labels" . | nindent 4 }}
+data:
+  {{ $id }}-rules.yaml: |
+    apiVersion: 1
+    groups:
+      - orgId: 1
+        name: {{ $id }}
+        folder: {{ $g.folder }}
+        interval: 1m
+        rules:
+          {{- range $rules }}
+          - uid: {{ .uid }}
+            title: {{ .title }}
+            condition: C
+            noDataState: {{ .noData }}
+            execErrState: {{ .noData }}
+            for: {{ .for }}
+            labels:
+              service: specter
+              severity: {{ .severity }}
+              {{- with $g.labels }}
+              {{- toYaml . | nindent 14 }}
+              {{- end }}
+            annotations:
+              summary: {{ .summary | quote }}
+              description: {{ .description | quote }}
+            {{- with $g.receiver }}
+            notification_settings:
+              receiver: {{ . | quote }}
+            {{- end }}
+            data:
+              - refId: A
+                relativeTimeRange: {from: 600, to: 0}
+                datasourceUid: {{ $g.datasourceUid }}
+                model:
+                  refId: A
+                  instant: true
+                  expr: {{ .expr | quote }}
+              - refId: C
+                relativeTimeRange: {from: 600, to: 0}
+                datasourceUid: __expr__
+                model:
+                  refId: C
+                  type: threshold
+                  expression: A
+                  conditions:
+                    - evaluator: {type: lt, params: [{{ .threshold }}]}
+          {{- end }}
+{{- end }}

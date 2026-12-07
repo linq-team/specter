@@ -1,0 +1,21 @@
+{{- if .Values.grafanaDashboard.enabled }}
+{{- $g := .Values.grafanaDashboard }}
+{{- $id := include "specter.grafanaId" . }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "specter.grafanaId" . }}-grafana-dashboard
+  namespace: {{ $g.namespace | default .Release.Namespace }}
+  labels:
+    {{- include "specter.labels" . | nindent 4 }}
+    {{- with $g.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- with $g.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+data:
+  {{ $id }}.json: |-
+{{ .Files.Get "dashboards/specter.json" | replace "__FULLNAME__" (include "specter.fullname" .) | replace "__NAMESPACE__" .Release.Namespace | replace "__UID__" (printf "specter-%s" ($id | sha256sum | trunc 10)) | replace "__TITLE__" (printf "Specter (%s/%s)" .Release.Namespace (include "specter.fullname" .)) | indent 4 }}
+{{- end }}

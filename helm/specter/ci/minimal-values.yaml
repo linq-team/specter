@@ -1,0 +1,2 @@
+# The smallest working install: defaults plus the required ingest token Secret.
+existingSecret: specter

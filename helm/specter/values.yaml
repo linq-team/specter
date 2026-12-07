@@ -1,0 +1,161 @@
+# Default values for the specter chart. values.schema.json validates them.
+#
+# Specter itself runs exactly one replica on purpose: viewers, live arcs and summaries live in one
+# in-memory hub, Logpush pushes to a single endpoint, and Cloudflare Instant Logs allows one session
+# per zone, so a second pod would split the map. There is no replicas or autoscaling value for it.
+# Only the stateless cloudflared connector scales (cloudflared.autoscaling).
+
+image:
+  repository: ghcr.io/linq-team/specter
+  # Defaults to the chart's appVersion.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+# Secrets used to pull images for both Deployments, e.g. [{name: ghcr-pull}].
+imagePullSecrets: []
+
+nameOverride: ""
+fullnameOverride: ""
+
+# Rendered verbatim as /etc/specter/config.json; the pod restarts when it changes.
+# Fields: docs/configuration.md. The default maps every host to one API named "web".
+config:
+  apis:
+    - name: web
+      label: Web
+      hosts: ["*"]
+  origin:
+    lat: 38.9
+    lon: -77.4
+    label: origin
+  # views: [{name: US, bounds: [[-128, 23], [-65, 50]]}]
+  # drilldowns: [{label: Logs, url: "https://logs.example.com/?host={host}&from={from}&to={to}"}]
+  # identityHeader: Cf-Access-Authenticated-User-Email
+  # trustForwardedFor: false
+  # maxViewers: 200
+  # perViewer: 5
+
+# Required unless allowOpenIngest is true. Name of a Secret you create (kubectl, External Secrets
+# Operator, ...) with these keys, read only at start:
+#   SPECTER_INGEST_TOKEN            POST /ingest then needs "Authorization: Bearer <token>"
+#   CLOUDFLARE_INSTANT_LOGS_TOKEN   only with instantLogs.zoneId: API token with Logs Read on that zone
+existingSecret: ""
+
+# true with existingSecret empty runs without an ingest token (sets SPECTER_ALLOW_OPEN_INGEST=1), so
+# anyone who reaches the service can POST /ingest. Only for trials, or when something else protects
+# /ingest. With existingSecret set, the token always wins and this has no effect.
+allowOpenIngest: false
+
+# Cloudflare Instant Logs: arcs about 5 to 10 seconds behind instead of Logpush batches. Needs
+# existingSecret with CLOUDFLARE_INSTANT_LOGS_TOKEN. One session per zone, so nobody else can use
+# Instant Logs there while Specter runs.
+instantLogs:
+  zoneId: ""
+
+# Extra container env, e.g. push metrics over OTLP/HTTP:
+#   [{name: OTEL_EXPORTER_OTLP_METRICS_ENDPOINT, value: "http://otel-collector.otel:4318/v1/metrics"}]
+extraEnv: []
+
+resources:
+  requests: {cpu: 20m, memory: 64Mi}
+  limits: {memory: 512Mi}
+
+# Scheduling for the specter pod. Karpenter NodePools usually need a nodeSelector and a toleration.
+podAnnotations: {}
+podLabels: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+priorityClassName: ""
+
+karpenter:
+  # Adds the pod annotation karpenter.sh/do-not-disrupt: "true" so Karpenter consolidation and drift
+  # leave the single specter pod alone instead of blanking every open map. Ignored without Karpenter.
+  # Expiry, interruption and manual drains still move it.
+  doNotDisrupt: true
+
+service:
+  type: ClusterIP
+  port: 8080
+
+# Websockets (/ws) must pass through. Specter has no login: put an authenticating proxy in front.
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: specter.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+  #  - secretName: specter-tls
+  #    hosts: [specter.example.com]
+
+# Cloudflare Tunnel connector, an alternative to ingress. Stateless, so it can run several replicas
+# and autoscale. The tunnel's public hostname points at
+# http://<fullname>.<namespace>.svc.cluster.local:8080. See docs/cloudflare.md.
+cloudflared:
+  enabled: false
+  image:
+    repository: cloudflare/cloudflared
+    tag: 2026.12.0@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254
+    pullPolicy: IfNotPresent
+  # Required when enabled: Secret with key TUNNEL_TOKEN (Terraform output tunnel_token from
+  # examples/terraform/cloudflare, or the Zero Trust dashboard).
+  existingSecret: ""
+  # Fixed replica count when autoscaling is off. With more than one pod (or autoscaling) the chart
+  # adds a PodDisruptionBudget with maxUnavailable 1.
+  replicas: 2
+  # Turn on at most one of hpa and keda. Both scale on CPU and/or memory utilization of the requests.
+  # When autoscaled the Deployment omits replicas so the autoscaler owns it; the upgrade that turns
+  # autoscaling on can briefly drop cloudflared to 1 pod until the autoscaler raises it to minReplicas.
+  autoscaling:
+    minReplicas: 2
+    maxReplicas: 6
+    targetCPUUtilizationPercentage: 70
+    # null leaves memory out.
+    targetMemoryUtilizationPercentage: null
+    hpa:
+      enabled: false
+    # Needs KEDA (https://keda.sh) installed. triggers are added to the CPU/memory ones.
+    keda:
+      enabled: false
+      pollingInterval: 30
+      triggers: []
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {memory: 256Mi}
+  podAnnotations: {}
+  podLabels: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  priorityClassName: ""
+  # Empty spreads pods over zones and nodes (maxSkew 1, ScheduleAnyway). A list replaces that
+  # verbatim; match pods with app.kubernetes.io/instance: <release> and app.kubernetes.io/component: cloudflared.
+  topologySpreadConstraints: []
+
+# Grafana-managed alert rules as a ConfigMap for the Grafana sidecar (label grafana_alert: "1").
+# Needs the app's metrics in a Prometheus-compatible datasource (via extraEnv OTLP push) under the
+# unsuffixed names in docs/operations.md, and kube-state-metrics for the availability rules.
+grafanaAlerts:
+  enabled: false
+  # Namespace the Grafana sidecar watches. Empty means the release namespace.
+  namespace: ""
+  folder: specter
+  # Contact point name; empty uses the notification policy tree.
+  receiver: ""
+  datasourceUid: prometheus
+  labels: {}
+
+# Grafana dashboard as a ConfigMap for the Grafana sidecar. Panels use the app's OTLP metrics
+# (unsuffixed names, e.g. specter_viewers), kube-state-metrics and cAdvisor.
+grafanaDashboard:
+  enabled: false
+  # Namespace the Grafana sidecar watches. Empty means the release namespace.
+  namespace: ""
+  labels:
+    grafana_dashboard: "1"
+  # e.g. k8s-sidecar-target-directory: /tmp/dashboards/specter to pick the folder.
+  annotations: {}

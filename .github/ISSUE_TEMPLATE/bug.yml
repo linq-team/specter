@@ -1,0 +1,67 @@
+name: Bug report
+description: Something in Specter is broken or behaves unexpectedly.
+labels: [bug, needs-triage]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! Security issues go through the [private advisory form](https://github.com/linq-team/specter/security/advisories/new), not here.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what you saw instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run `make run`
+        2. In a second terminal, run `make sample`
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      description: Image tag, chart version, or commit SHA.
+      placeholder: v1.2.3, sha-0123456789ab, or main
+    validations:
+      required: true
+  - type: dropdown
+    id: deploy
+    attributes:
+      label: Deploy method
+      options:
+        - docker
+        - compose
+        - helm
+        - binary
+    validations:
+      required: true
+  - type: dropdown
+    id: browser
+    attributes:
+      label: Browser (for map or page bugs)
+      options:
+        - Not a UI bug
+        - Chrome or Chromium
+        - Firefox
+        - Safari
+        - Edge
+        - Other (say which in the description)
+  - type: textarea
+    id: config
+    attributes:
+      label: Config
+      description: The relevant part of your config file, env vars or Helm values. **Remove secrets first** (ingest tokens, tunnel tokens, account ids).
+      render: text
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Specter's log lines around the problem, and any browser console errors.
+      render: text

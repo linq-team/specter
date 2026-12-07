@@ -1,0 +1,30 @@
+name: Stale
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+permissions: {}
+jobs:
+  needs-info:
+    # Only issues labeled needs-info. PRs and every other issue are never touched.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      issues: write
+      actions: write # the action caches its state between runs
+    steps:
+      - uses: actions/stale@4391f3da665fdf50b6810c1a66712fb9ba21aa93 # v11.0.0
+        with:
+          only-issue-labels: needs-info
+          days-before-issue-stale: 23
+          days-before-issue-close: 7
+          days-before-pr-stale: -1
+          days-before-pr-close: -1
+          stale-issue-label: stale
+          stale-issue-message: >
+            This issue is waiting on more information and has been quiet for a while.
+            It will close in 7 days unless someone replies. Any comment keeps it open.
+          close-issue-message: >
+            Closing after 30 days without the information we asked for. Reply with the
+            details and we will reopen it.
+          close-issue-reason: not_planned
