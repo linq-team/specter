@@ -333,7 +333,7 @@ func (s *Store) query(f Filter, minutes int, now time.Time) Response {
 	}
 	res := Response{
 		AsOf: now.UnixMilli(), Since: s.started, WindowMinutes: minutes, Filter: f, Statuses: map[string]int{},
-		PerMinute: make([]Minute, minutes),
+		PerMinute: make([]Minute, Window)[:minutes:minutes], // constant-size make: no request value sizes an allocation
 	}
 	if s.lastAdd != 0 {
 		res.AsOf = min(res.AsOf, s.lastAdd)
