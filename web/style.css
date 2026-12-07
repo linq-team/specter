@@ -56,12 +56,15 @@ label { display: flex; gap: 8px; align-items: center; }
 #card h3 { font-size: 12px; font-weight: normal; margin: 10px 0 2px; }
 #card ul { list-style: none; margin: 0; padding: 0; }
 #card li { display: flex; gap: 8px; align-items: center; }
+#card li:has(code) { flex-wrap: wrap; row-gap: 0; } /* a long endpoint keeps its line; the count wraps under it */
+#card li:has(code) + li:has(code) { margin-top: 4px; }
 #card p { margin: 6px 0; }
 #card a { color: #3fe0d0; }
 #card code { min-width: 0; overflow-wrap: anywhere; font-size: 12px; }
 #card pre { background: #151b27; padding: 6px 8px; border-radius: 4px; margin: 4px 0; white-space: pre-wrap; font-size: 12px; }
 #card-close { position: absolute; top: 8px; right: 8px; width: 32px; height: 32px; background: none; color: var(--fg); border: 0; font-size: 20px; cursor: pointer; }
 #copy-recipe { margin-left: 8px; }
+.card-open .maplibregl-ctrl-bottom-right { display: none; } /* the attribution chip sat on the card's last rows */
 .spark { display: block; max-width: 100%; }
 
 @media (pointer: coarse) {
@@ -78,7 +81,6 @@ label { display: flex; gap: 8px; align-items: center; }
 @media (max-width: 600px) {
   #panel { right: 16px; max-height: calc(var(--vh) * 0.5); }
   #card { top: auto; left: 0; right: 0; bottom: 0; width: auto; max-height: calc(var(--vh) * 0.45); border-radius: 12px 12px 0 0; }
-  .card-open .maplibregl-ctrl-bottom-right { display: none; } /* it sat on the card text */
 }
 /* Phones in landscape: both boxes keep to the sides and fit the short screen. */
 @media (max-height: 500px) {

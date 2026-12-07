@@ -95,7 +95,8 @@ function pathRow(/** @type {import("./types.js").PathRow} */ p) {
     .slice(0, 3)
     .map(([c, n]) => `${c} x${num(n)}`)
     .join(", ");
-  return html`<code>${p.path}</code>${count(`${num(p.errors)} 5xx of ${num(p.total)}${st && `, ${st}`}`)}`;
+  // <wbr> after each "/": Chromium and WebKit would otherwise break a long path mid-word.
+  return html`<code>${p.path.split(/(?<=\/)/).map((part) => html`${part}<wbr>`)}</code>${count(`${num(p.errors)} 5xx of ${num(p.total)}${st && `, ${st}`}`)}`;
 }
 
 /**
