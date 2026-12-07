@@ -11,26 +11,31 @@ import (
 
 func TestStaticHoldsBuildTagOnHeadAtStart(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		h := static(fstest.MapFS{"index.html": {Data: []byte("<p>v1")}})
-		etag := func(method string) string {
+		h := static(fstest.MapFS{"index.html": {Data: []byte("<p>v1")}, "boot.js": {Data: []byte(`import("/app.js")`)}})
+		etag := func(method, path string) string {
 			t.Helper()
 			w := httptest.NewRecorder()
-			h.ServeHTTP(w, httptest.NewRequest(method, "/", nil))
+			h.ServeHTTP(w, httptest.NewRequest(method, path, nil))
 			if w.Code != http.StatusOK {
-				t.Fatalf("%s /: status %d", method, w.Code)
+				t.Fatalf("%s %s: status %d", method, path, w.Code)
 			}
 			return w.Header().Get("ETag")
 		}
-		if got := etag(http.MethodHead); got != "" {
-			t.Fatalf("HEAD / at start: etag %q, want none", got)
+		probes := []string{"/boot.js", "/"} // the page's deploy check, and older pages'
+		for _, p := range probes {
+			if got := etag(http.MethodHead, p); got != "" {
+				t.Fatalf("HEAD %s at start: etag %q, want none", p, got)
+			}
 		}
-		tag := etag(http.MethodGet)
+		tag := etag(http.MethodGet, "/")
 		if tag == "" {
 			t.Fatal("GET / at start: no etag, browsers could not revalidate")
 		}
 		time.Sleep(tagHold)
-		if got := etag(http.MethodHead); got != tag {
-			t.Fatalf("HEAD / after the hold: etag %q, want %q", got, tag)
+		for _, p := range probes {
+			if got := etag(http.MethodHead, p); got != tag {
+				t.Fatalf("HEAD %s after the hold: etag %q, want %q", p, got, tag)
+			}
 		}
 	})
 }

@@ -4,14 +4,16 @@
 // left to retry, so this reloads the page once the server answers, backing off while loads keep failing.
 
 /**
- * The build HEAD / reports: its tag, "" for a 200 without one (a pod in its first minute holds it back),
- * "signin" for a redirect (an auth proxy's login), or null when nothing usable answers: down, or a
+ * The build HEAD /boot.js reports: its tag, "" for a 200 without one (a pod in its first minute holds it
+ * back), "signin" for a redirect (an auth proxy's login), or null when nothing usable answers: down, or a
  * proxy's error page.
  * @returns {Promise<string | null>}
  */
 export async function serverBuild() {
   try {
-    const r = await fetch("/", { method: "HEAD", cache: "no-store", redirect: "manual" });
+    // A script, not the page: CDNs such as Cloudflare strip ETag from HTML but not from scripts, and
+    // every file carries the same build tag.
+    const r = await fetch("/boot.js", { method: "HEAD", cache: "no-store", redirect: "manual" });
     if (r.type === "opaqueredirect") return "signin";
     // Weak, and gzip's variant ("…-gz"), mark the same build; strip both so they compare equal.
     return r.status === 200 ? (r.headers.get("ETag")?.replace(/^W\//, "").replace(/-gz"$/, '"') ?? "") : null;
@@ -24,13 +26,13 @@ const sleep = (/** @type {number} */ ms) => new Promise((r) => setTimeout(r, ms 
 let reloading = false;
 
 /**
- * Reloads once HEAD / answers as Specter, probing with backoff until then, so a page never reloads onto
- * an error page that has no script to try again. Stops waiting when `still()` turns false.
+ * Reloads once HEAD /boot.js answers as Specter, probing with backoff until then, so a page never reloads
+ * onto an error page that has no script to try again. Stops waiting when `still()` turns false.
  */
 export async function reloadWhenUp(still = () => true) {
   if (reloading) return;
   reloading = true;
-  let bare = 0; // since when HEAD / has answered 200 without a tag
+  let bare = 0; // since when HEAD /boot.js has answered 200 without a tag
   for (let wait = 10000; ; wait = Math.min(wait * 2, 60000)) {
     await sleep(wait);
     if (!still()) break;

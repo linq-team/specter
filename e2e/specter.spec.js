@@ -2,7 +2,7 @@
 // except the two-minute deploy test.
 import { spawn } from "node:child_process";
 import http from "node:http";
-import { createServer } from "node:net";
+import { connect, createServer } from "node:net";
 import { fileURLToPath } from "node:url";
 import { test as base, expect } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
@@ -296,10 +296,48 @@ test("panel counts follow the API filter", async ({ page }) => {
   await expect(ok).toHaveText(await localeNum(page, total(byApi, "ok") - counts.ok));
 });
 
-// A server holds its build tag off HEAD / for its first minute (internal/server/static.go), and the page
-// reloads only on a tagged answer, so tests of reloads wait for the tag first.
+// A server holds its build tag off HEAD /boot.js for its first minute (internal/server/static.go), and the
+// page reloads only on a tagged answer, so tests of reloads wait for the tag first.
 const tagged = (origin) =>
-  expect.poll(() => fetch(origin, { method: "HEAD" }).then((r) => r.headers.get("etag")), { message: `${origin} tagged`, timeout: 70_000 }).toBeTruthy();
+  expect
+    .poll(() => fetch(`${origin}/boot.js`, { method: "HEAD" }).then((r) => r.headers.get("etag")), { message: `${origin} tagged`, timeout: 70_000 })
+    .toBeTruthy();
+
+// A stand-in for a CDN in front of `target` that strips ETag from HTML and JSON, as Cloudflare does, and
+// passes everything else through, websockets included. While the server is down requests fail, as they
+// would without the proxy.
+const strippingProxy = async (target) => {
+  const { hostname, port } = new URL(target);
+  const proxy = http.createServer((req, res) => {
+    const up = http.request({ hostname, port, path: req.url, method: req.method, headers: req.headers, agent: false }, (r) => {
+      if (/^(text\/html|application\/json)/.test(r.headers["content-type"] ?? "")) delete r.headers.etag;
+      res.writeHead(r.statusCode, r.headers);
+      r.on("error", () => res.destroy()).pipe(res);
+    });
+    up.on("error", () => res.destroy());
+    req.pipe(up);
+  });
+  proxy.on("upgrade", (req, client, head) => {
+    const up = connect(Number(port), hostname, () => {
+      up.write(`${req.method} ${req.url} HTTP/1.1\r\n${req.rawHeaders.map((h, i) => h + (i % 2 ? "\r\n" : ": ")).join("")}\r\n`);
+      up.write(head);
+      up.pipe(client).pipe(up);
+    });
+    for (const s of [up, client])
+      s.on("error", () => {
+        up.destroy();
+        client.destroy();
+      });
+  });
+  await new Promise((listening) => proxy.listen(0, "127.0.0.1", listening));
+  return {
+    origin: `http://127.0.0.1:${proxy.address().port}`,
+    close: () => {
+      proxy.close();
+      proxy.closeAllConnections();
+    },
+  };
+};
 
 test.describe("failures and deploys", () => {
   // Chromium, Firefox and WebKit each log failed requests and websockets their own way.
@@ -362,7 +400,7 @@ test.describe("failures and deploys", () => {
     const navigations = [];
     page.on("request", (r) => r.isNavigationRequest() && navigations.push(r.url()));
     await page.clock.runFor("01:31"); // past the watchdog and a reload's first wait
-    await page.waitForTimeout(2000); // a reload would follow its HEAD / at once
+    await page.waitForTimeout(2000); // a reload would follow its HEAD /boot.js at once
     expect(navigations, "no reload while hidden").toEqual([]);
 
     broken = false;
@@ -430,40 +468,47 @@ test.describe("failures and deploys", () => {
     proxy.closeAllConnections();
   });
 
-  test("a new deploy on the same port reloads a kiosk onto the new build, keeping its URL", async ({ page, server }) => {
-    // The deploy handshake is the server's and the page's; the tests above cover the reload itself in every browser.
-    test.skip(test.info().project.name !== "chromium", "two minutes per run");
-    test.setTimeout(240_000); // each server holds its build tag for its first minute
-    // After an untagged answer the page asks again 60 to 90s later: once the tag is up, skip the rest of that
-    // wait. The waiters start before the tag is up, so they outlast it.
-    const url = `${server.origin}/?kiosk=1&cycle=0&clock=24#US`;
-    const old = await server.start("specter-old");
-    await page.clock.install();
-    await page.goto(url);
-    await expect(page.locator("#status")).toHaveText(/^live/);
-    const learned = page.waitForResponse((r) => r.request().method() === "HEAD" && !!r.headers().etag, { timeout: 120_000 }); // the page learns its build
-    await tagged(server.origin);
-    await page.clock.fastForward("01:00");
-    await learned;
-    await page.evaluate(() => {
-      window.firstLoad = true;
+  for (const proxied of [false, true]) {
+    const behind = proxied ? ", behind a proxy that strips ETag from HTML and JSON" : "";
+    test(`a new deploy on the same port reloads a kiosk onto the new build, keeping its URL${behind}`, async ({ page, server }) => {
+      // The deploy handshake is the server's and the page's; the tests above cover the reload itself in every browser.
+      test.skip(test.info().project.name !== "chromium", "two minutes per run");
+      test.setTimeout(240_000); // each server holds its build tag for its first minute
+      const proxy = proxied ? await strippingProxy(server.origin) : null;
+      const origin = proxy?.origin ?? server.origin;
+      // After an untagged answer the page asks again 60 to 90s later: once the tag is up, skip the rest of that
+      // wait. The waiters start before the tag is up, so they outlast it.
+      const url = `${origin}/?kiosk=1&cycle=0&clock=24#US`;
+      const old = await server.start("specter-old");
+      await page.clock.install();
+      await page.goto(url);
+      await expect(page.locator("#status")).toHaveText(/^live/);
+      const learned = page.waitForResponse((r) => r.request().method() === "HEAD" && !!r.headers().etag, { timeout: 120_000 }); // the page learns its build
+      await tagged(origin);
+      if (proxy) expect((await fetch(origin, { method: "HEAD" })).headers.get("etag"), "the proxy strips the page's ETag").toBeNull();
+      await page.clock.fastForward("01:00");
+      await learned;
+      await page.evaluate(() => {
+        window.firstLoad = true;
+      });
+
+      await old.stop();
+      const checked = page.waitForResponse((r) => r.request().method() === "HEAD");
+      await server.start("specter");
+      await checked;
+      // Inside the new server's first minute the page reconnects and keeps running: an old pod may still answer.
+      await expect(page.locator("#status")).toHaveText(/^live/);
+      expect(await page.evaluate(() => window.firstLoad)).toBe(true);
+
+      const reloaded = page.waitForEvent("load", { timeout: 120_000 });
+      await tagged(origin);
+      await page.clock.fastForward("01:00");
+      await reloaded;
+      expect(page.url()).toBe(url);
+      expect(await page.evaluate(() => window.firstLoad)).toBeUndefined();
+      await expect(page.locator("#status")).toHaveText(/^live/);
+      await expect(page.locator("#kiosk-strip")).toBeVisible();
+      proxy?.close();
     });
-
-    await old.stop();
-    const checked = page.waitForResponse((r) => r.request().method() === "HEAD");
-    await server.start("specter");
-    await checked;
-    // Inside the new server's first minute the page reconnects and keeps running: an old pod may still answer.
-    await expect(page.locator("#status")).toHaveText(/^live/);
-    expect(await page.evaluate(() => window.firstLoad)).toBe(true);
-
-    const reloaded = page.waitForEvent("load", { timeout: 120_000 });
-    await tagged(server.origin);
-    await page.clock.fastForward("01:00");
-    await reloaded;
-    expect(page.url()).toBe(url);
-    expect(await page.evaluate(() => window.firstLoad)).toBeUndefined();
-    await expect(page.locator("#status")).toHaveText(/^live/);
-    await expect(page.locator("#kiosk-strip")).toBeVisible();
-  });
+  }
 });
