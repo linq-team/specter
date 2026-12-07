@@ -1,8 +1,8 @@
 # Specter
 
 [![Build](https://github.com/linq-team/specter/actions/workflows/release.yml/badge.svg?branch=main)](https://github.com/linq-team/specter/actions/workflows/release.yml?query=branch%3Amain)
-[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/linq-team/specter/badge)](https://scorecard.dev/viewer/?uri=github.com/linq-team/specter)
-[![Latest release](https://img.shields.io/github/v/release/linq-team/specter)](https://github.com/linq-team/specter/releases/latest)
+[![OpenSSF Scorecard](https://raw.githubusercontent.com/linq-team/specter/badges/scorecard.svg)](https://scorecard.dev/viewer/?uri=github.com/linq-team/specter)
+[![Latest release](https://raw.githubusercontent.com/linq-team/specter/badges/release.svg)](https://github.com/linq-team/specter/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 A live world map of your HTTP traffic, drawn from CDN logs. Every request is an arc from the client, through

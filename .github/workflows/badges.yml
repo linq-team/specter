@@ -1,0 +1,39 @@
+name: Badges
+on:
+  schedule:
+    - cron: "23 6 * * *"
+  push: # creates the branch on merge, and re-renders when the renderer changes
+    branches: [main]
+    paths: [.github/workflows/badges.yml, scripts/gen-badges.py]
+  workflow_call: # from release-please.yml after a release
+  workflow_dispatch:
+permissions: {}
+jobs:
+  # Renders the README's Scorecard and release badges and force-pushes them as the only commit on the
+  # badges branch, served from raw.githubusercontent.com. Badge services that render on request can answer
+  # slower than GitHub's image proxy waits, and the proxy then shows a broken image.
+  badges:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: { contents: write } # push the badges branch
+    concurrency: { group: badges, cancel-in-progress: false }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: python3 scripts/gen-badges.py "$RUNNER_TEMP/badges"
+        env: { GITHUB_TOKEN: "${{ github.token }}" }
+      - name: Push the badges branch
+        working-directory: ${{ runner.temp }}/badges
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          git init -q -b badges
+          git add .
+          git -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -qm "chore: update badges"
+          url="https://github.com/$GITHUB_REPOSITORY.git"
+          if git fetch -q --depth=1 "$url" badges && git diff --quiet HEAD FETCH_HEAD; then
+            echo "badges unchanged"
+            exit 0
+          fi
+          gh auth setup-git
+          git push -q --force "$url" HEAD:badges

@@ -29,3 +29,10 @@ jobs:
     permissions: { contents: read, packages: write, id-token: write, attestations: write }
     secrets:
       DEPLOY_DISPATCH_TOKEN: ${{ secrets.DEPLOY_DISPATCH_TOKEN }}
+
+  # The release above starts no workflows either, so refresh the README's release badge from here.
+  badges:
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
+    uses: ./.github/workflows/badges.yml
+    permissions: { contents: write } # badges.yml pushes the badges branch
