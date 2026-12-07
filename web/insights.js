@@ -17,7 +17,7 @@ const FILTERS = [
 const place = (/** @type {number} */ lat, /** @type {number} */ lon) => `${lat.toFixed(1)}, ${lon.toFixed(1)}`;
 const asnLabel = (/** @type {number} */ asn, /** @type {string} */ name = "") => (name ? `${name} (AS${asn})` : `AS${asn}`);
 const near = (/** @type {number} */ a, /** @type {number} */ b) => Math.abs(a - b) < 0.01;
-const topError = (/** @type {HotRoute} */ r) => r.top_statuses?.find(([code]) => +code >= 500)?.[0];
+const topError = (/** @type {HotRoute} */ r) => r.top_statuses?.find(([code]) => +code >= 500 && +code < 600)?.[0];
 
 /** @param {Selection} sel @param {(api: string) => string} apiLabel */
 function selTitle(sel, apiLabel) {

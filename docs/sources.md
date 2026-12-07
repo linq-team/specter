@@ -24,7 +24,7 @@ One JSON object per line. The body may be gzip-compressed (detected from the con
 | --- | --- | --- | --- |
 | `ts` | string or number | yes | Request start time. See [Timestamps](#timestamps). |
 | `host` | string | yes | Request host. Matched against `apis` in the [config](configuration.md#apis). |
-| `status` | int | yes | Status code returned to the client, from 100 to 599. |
+| `status` | int | yes | Status code returned to the client, from 100 to 699. 6xx is for SIP global failures. |
 | `lat` | number | yes | Client latitude. |
 | `lon` | number | yes | Client longitude. |
 | `path` | string | no | Request path. Used for path-prefix routing and the top endpoints list. Normalized on arrival. |
@@ -34,7 +34,7 @@ One JSON object per line. The body may be gzip-compressed (detected from the con
 | `asn` | int | no | Client network (autonomous system) number. |
 | `blocked` | bool | no | `true` when the edge blocked or challenged the request. |
 
-A line missing a required field, with a `status` outside 100 to 599, or that is not a JSON object, is counted
+A line missing a required field, with a `status` outside 100 to 699, or that is not a JSON object, is counted
 as unparsable and skipped.
 Unknown fields are ignored.
 
@@ -59,9 +59,9 @@ Each request gets one color, first match wins. The outcome names are the labels 
 | Outcome | Rule |
 | --- | --- |
 | Blocked at edge | `blocked` is `true` |
-| Edge error | `status` >= 500 and `origin_status` is `0` |
-| 5xx | `status` >= 500 |
-| 4xx | `status` >= 400 |
+| Edge error | `status` 500 to 599 and `origin_status` is `0` |
+| 5xx | `status` 500 to 599 |
+| 4xx | `status` 400 to 499. A 6xx (SIP global failure such as 603 Decline) counts here too: it is the callee's answer. |
 | OK | anything else |
 
 ### Locations

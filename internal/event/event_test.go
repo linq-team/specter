@@ -39,11 +39,13 @@ func TestEventMapsAndRounds(t *testing.T) {
 
 func TestStatusJSON(t *testing.T) {
 	t.Parallel()
-	e, _ := rec(t, `{"EdgeResponseStatus":522}`).Event("partner", t0)
-	if b, _ := json.Marshal(e); !strings.Contains(string(b), `"s":522`) {
-		t.Fatalf("status missing: %s", b)
+	for _, s := range []string{"522", "699"} {
+		e, _ := rec(t, `{"EdgeResponseStatus":`+s+`}`).Event("partner", t0)
+		if b, _ := json.Marshal(e); !strings.Contains(string(b), `"s":`+s) {
+			t.Errorf("status %s missing: %s", s, b)
+		}
 	}
-	for _, js := range []string{`{"EdgeResponseStatus":0}`, `{"EdgeResponseStatus":1000}`} {
+	for _, js := range []string{`{"EdgeResponseStatus":0}`, `{"EdgeResponseStatus":700}`, `{"EdgeResponseStatus":1000}`} {
 		e, _ := rec(t, js).Event("partner", t0)
 		if b, _ := json.Marshal(e); strings.Contains(string(b), `"s"`) {
 			t.Errorf("%s: non 3-digit status should be omitted: %s", js, b)
@@ -65,6 +67,11 @@ func TestOutcome(t *testing.T) {
 		`{"SecurityActions":["log"],"EdgeResponseStatus":200}`:           OK,
 		`{"SecurityActions":["challenge"],"EdgeResponseStatus":502}`:     Mitigated,
 		`{"EdgeResponseStatus":404,"OriginResponseStatus":0}`:            ClientError,
+		`{"EdgeResponseStatus":603,"OriginResponseStatus":603}`:          ClientError, // SIP Decline: the callee's answer
+		`{"EdgeResponseStatus":600,"OriginResponseStatus":0}`:            ClientError,
+		`{"EdgeResponseStatus":599,"OriginResponseStatus":0}`:            EdgeError,
+		`{"EdgeResponseStatus":700,"OriginResponseStatus":0}`:            EdgeError,
+		`{"SecurityAction":"block","EdgeResponseStatus":603}`:            Mitigated,
 	}
 	for js, want := range cases {
 		if got := rec(t, js).Outcome(); got != want {
