@@ -13,7 +13,7 @@ restart clears the last 30 minutes of counters and the one-minute replay buffer.
 | `GET /config.json` | Public part of the config, for the page. |
 | `GET /api/summary` | Counters, hot routes and cards. Query: `minutes` (1 to 30, default 15), `api`, `colo`, `asn`, `lat` with `lon`. The page's default query (no filter, 15 minutes) is cached and never waits. Other queries, such as an open card, take turns; one that waits more than 5 seconds gets 503 `busy`. An unknown `api` or a malformed value returns 400, for example `bad minutes`. |
 | `GET /ws` | Websocket that streams arcs to the page. |
-| `GET /`, `HEAD /` | The page. Its `ETag` names the build, which open pages use to [reload after a deploy](#restarts-and-deploys). |
+| `GET /` and its files | The page. Every file's `ETag` names the build. Open pages check `HEAD /boot.js` to [reload after a deploy](#restarts-and-deploys). |
 
 ```sh
 curl -s http://localhost:8080/healthz
@@ -133,12 +133,15 @@ timeouts and total memory, are in [architecture.md](architecture.md#memory-bound
 - On SIGTERM, Specter closes all websockets, then shuts down within 10 seconds.
 - The chart uses a rolling update with `maxSurge: 1` and `maxUnavailable: 0`, plus a 5 second preStop sleep.
   The new pod is ready before the old one stops, and open pages reconnect to it within seconds.
-- Open pages reload onto a new build by themselves. A new pod leaves the build's `ETag` off `HEAD /` for its
-  first minute, because the old pod may still answer a few requests and a reload then could mix files from
-  both builds. Pages ask again 60 to 90 seconds after they reconnect, so they reload about 1 to 2 minutes
+- Open pages reload onto a new build by themselves. A new pod leaves the build's `ETag` off `/boot.js` for
+  its first minute, because the old pod may still answer a few requests and a reload then could mix files
+  from both builds. Pages ask again 60 to 90 seconds after they reconnect, so they reload about 1 to 2 minutes
   after the new pod starts. A page that was disconnected during the rollout reloads at its next reconnect
-  instead. A proxy or CDN that strips `ETag` from `HEAD /` stops these reloads (see
-  [troubleshooting](#troubleshooting)).
+  instead. Pages check a script, not the page, because CDNs such as Cloudflare strip `ETag` from HTML. They
+  ask with `HEAD`, which a CDN may pass on as a `GET`, so the hold covers both. A proxy or CDN that strips
+  `ETag` from scripts too stops these reloads (see [troubleshooting](#troubleshooting)).
+  Every file is sent `Cache-Control: private, no-cache`, so browsers check for a new copy on each load. Keep
+  it: a CDN rule that caches scripts in the browser (a Browser Cache TTL override) can serve old code after a deploy.
 - Logpush retries batches that fail during the switch.
 - With Instant Logs, the two pods may briefly take the zone's
   [single session](cloudflare.md#instant-logs) from each other. The pod without it draws arcs from Logpush
@@ -172,7 +175,7 @@ To deploy each release automatically from another repo, see [Releases](../CONTRI
 | "live, counts unavailable, retrying" | The feed is live but `/api/summary` has failed for over a minute. The hot routes note says "Summary unavailable" with the HTTP status. | Check that the proxy passes `/api/summary` with the viewer's login, and the pod's logs. The page keeps polling and recovers by itself. |
 | Card says "Could not load the summary (HTTP 503)" | Many cards open at once on a busy instance: their queries [take turns](#endpoints). | Wait: the card retries every 20 seconds. |
 | "could not load the page (...), retrying" or "could not load /config.json (...), retrying" | A file failed to load or run: a network or proxy error, or a browser too old for the page. The browser console has the details. | The page retries by itself, up to 5 minutes apart ([how](kiosk.md#how-the-page-recovers)). If it never loads, check the [browser support](../README.md#browser-support). |
-| Open pages stay on the old version after a deploy | `curl -sI https://specter.example.com/ \| grep -i etag`, more than a minute after the pod started. No `ETag` means something in front strips it. | Let the proxy or CDN pass `ETag` on `HEAD /`. Until then pages reload only once a day. |
+| Open pages stay on the old version after a deploy | `curl -sI https://specter.example.com/boot.js \| grep -i etag`, more than a minute after the pod started. No `ETag` means something in front strips it from scripts. | Let the proxy or CDN pass `ETag` on scripts. Stripping it from HTML and JSON, as Cloudflare does, is fine. Until then pages reload only once a day. Pages that loaded Specter 0.1.0 check `HEAD /` instead, so behind Cloudflare they get a new build only at their daily reload. |
 | Page loads but `/ws` fails behind a proxy | Proxy rewrites `Host` but not `Origin`. | Set `Origin` to match. See [authentication.md](authentication.md#websocket-origin-check). |
 | Blocked requests not shown as "Blocked at edge" | Cloudflare sent a security action Specter does not know. Check `SecurityAction` in your Logpush data. | Open an issue with the value. |
 | Pod exits at startup | The `err` of the `exiting` log line. | See [Common `err` values](#logs). |

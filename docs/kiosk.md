@@ -23,7 +23,8 @@ Check that the display's browser is new enough for the page: see [browser suppor
 Nobody is there to press reload, so the page looks after itself:
 
 - The websocket reconnects on its own. Sessions end after about an hour and reconnect quietly.
-- After a deploy the page reloads onto the new build by itself ([when](operations.md#restarts-and-deploys)).
+- After a deploy the page reloads onto the new build by itself, also behind a CDN such as Cloudflare that
+  strips `ETag` from pages ([when](operations.md#restarts-and-deploys)).
 - A kiosk that has been disconnected for 5 minutes reloads, and any page reloads after a day open. Both happen
   only while the page is visible, and only once Specter answers again. If your login proxy's session expired,
   the reload goes to its login page and stays there until someone signs in, so a display that runs unattended

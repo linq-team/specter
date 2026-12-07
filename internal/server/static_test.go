@@ -3,34 +3,58 @@ package server
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"testing/fstest"
 	"testing/synctest"
 	"time"
 )
 
-func TestStaticHoldsBuildTagOnHeadAtStart(t *testing.T) {
+func TestStaticHoldsBuildTagAtStart(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		h := static(fstest.MapFS{"index.html": {Data: []byte("<p>v1")}})
-		etag := func(method string) string {
+		js := strings.Repeat(`import("/app.js");`, 20) // long enough that both files are also kept gzipped
+		h := static(fstest.MapFS{"index.html": {Data: []byte(strings.Repeat("<p>v1", 20))}, "boot.js": {Data: []byte(js)}})
+		serve := func(req string, gzip bool) *httptest.ResponseRecorder {
 			t.Helper()
-			w := httptest.NewRecorder()
-			h.ServeHTTP(w, httptest.NewRequest(method, "/", nil))
-			if w.Code != http.StatusOK {
-				t.Fatalf("%s /: status %d", method, w.Code)
+			method, path, _ := strings.Cut(req, " ")
+			r := httptest.NewRequest(method, path, nil)
+			if gzip {
+				r.Header.Set("Accept-Encoding", "gzip")
 			}
-			return w.Header().Get("ETag")
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if w.Code != http.StatusOK {
+				t.Fatalf("%s (gzip %v): status %d", req, gzip, w.Code)
+			}
+			return w
 		}
-		if got := etag(http.MethodHead); got != "" {
-			t.Fatalf("HEAD / at start: etag %q, want none", got)
+		// The page's deploy check, the GET a CDN such as Cloudflare turns it into, and older pages' check.
+		probes := []string{"HEAD /boot.js", "GET /boot.js", "HEAD /"}
+		for _, p := range probes {
+			for _, gzip := range []bool{false, true} {
+				if got := serve(p, gzip).Header().Get("ETag"); got != "" {
+					t.Fatalf("%s (gzip %v) at start: etag %q, want none", p, gzip, got)
+				}
+			}
 		}
-		tag := etag(http.MethodGet)
+		if w := serve("GET /boot.js", true); w.Body.String() != js || w.Header().Get("Content-Encoding") != "" {
+			t.Fatalf("GET /boot.js at start: Content-Encoding %q, body %q, want the plain file", w.Header().Get("Content-Encoding"), w.Body)
+		}
+		tag := serve("GET /", false).Header().Get("ETag")
 		if tag == "" {
 			t.Fatal("GET / at start: no etag, browsers could not revalidate")
 		}
 		time.Sleep(tagHold)
-		if got := etag(http.MethodHead); got != tag {
-			t.Fatalf("HEAD / after the hold: etag %q, want %q", got, tag)
+		for _, p := range probes {
+			for _, gzip := range []bool{false, true} {
+				want := tag
+				if gzip {
+					want = strings.TrimSuffix(tag, `"`) + `-gz"`
+				}
+				if got := serve(p, gzip).Header().Get("ETag"); got != want {
+					t.Fatalf("%s (gzip %v) after the hold: etag %q, want %q", p, gzip, got, want)
+				}
+			}
 		}
 	})
 }

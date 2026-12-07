@@ -16,12 +16,13 @@ import (
 
 var compressible = map[string]bool{".json": true, ".js": true, ".mjs": true, ".css": true, ".html": true, ".svg": true}
 
-// tagHold keeps the build tag off HEAD / for a pod's first minute. Open pages reload when HEAD / shows
-// a new tag, and in a rollout the old pod still answers some requests for a few seconds: a reload then
-// would mix the two builds' files. Pod Ready, preStop 5s and Shutdown up to 10s fit well inside it.
+// tagHold keeps the build tag off /boot.js (and HEAD /, which older pages check) for a pod's first minute,
+// on GET too since CDNs such as Cloudflare turn a HEAD for a script into a GET. Open pages reload when it
+// shows a new tag, and in a rollout the old pod still answers some requests for a few seconds: a reload
+// then would mix the two builds' files. Pod Ready, preStop 5s and Shutdown up to 10s fit well inside it.
 const tagHold = time.Minute
 
-// static serves the embedded page. Embedded files have no mod time, so every response is no-cache
+// static serves the embedded page. Embedded files have no mod time, so every response is private, no-cache
 // with the build's ETag: browsers revalidate each load, and an open page reloads when the tag changes.
 func static(files fs.FS) http.Handler {
 	server := http.FileServerFS(files)
@@ -29,14 +30,16 @@ func static(files fs.FS) http.Handler {
 	gzTag := strings.TrimSuffix(tag, `"`) + `-gz"` // distinct, so a cached identity copy never validates as gzip
 	started := time.Now()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-cache")
+		// private: a CDN may rewrite plain no-cache into a long browser TTL (Cloudflare's Browser Cache TTL does),
+		// and stale cached modules after a deploy would run old code or mix two builds.
+		w.Header().Set("Cache-Control", "private, no-cache")
 		w.Header().Set("Vary", "Accept-Encoding")
 		name := strings.TrimPrefix(r.URL.Path, "/")
 		if name == "" {
 			name = "index.html"
 		}
-		if r.Method == http.MethodHead && name == "index.html" && time.Since(started) < tagHold {
-			server.ServeHTTP(w, r) // no ETag, so open pages neither reload nor take this as a settled build
+		if (name == "boot.js" || r.Method == http.MethodHead && name == "index.html") && time.Since(started) < tagHold {
+			server.ServeHTTP(w, r) // uncompressed and no ETag, so open pages neither reload nor take this as a settled build
 			return
 		}
 		// .../index.html is left to the file server, which redirects it to the directory.
