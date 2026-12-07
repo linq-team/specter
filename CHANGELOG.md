@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.3](https://github.com/linq-team/specter/compare/v0.1.2...v0.1.3) (2026-12-07)
+
+
+### Bug Fixes
+
+* **server:** draw arcs from other sources while Instant Logs runs ([#11](https://github.com/linq-team/specter/issues/11)) ([d0861be](https://github.com/linq-team/specter/commit/d0861be15549def227bcb9a0a7a400ce3aab43f2))
+* **web:** keep endpoint paths whole in the inspect card ([#10](https://github.com/linq-team/specter/issues/10)) ([f539336](https://github.com/linq-team/specter/commit/f53933603da62e1b4e8c9234d3326ceb4e82916f))
+
 ## [0.1.2](https://github.com/linq-team/specter/compare/v0.1.1...v0.1.2) (2026-12-07)
 
 
