@@ -207,7 +207,7 @@ func TestStaticRevalidatesWithETag(t *testing.T) {
 	}
 	res.Body.Close()
 	tag := res.Header.Get("ETag")
-	if tag == "" || res.Header.Get("Cache-Control") != "no-cache" {
+	if tag == "" || res.Header.Get("Cache-Control") != "private, no-cache" {
 		t.Fatalf("etag %q cache-control %q", tag, res.Header.Get("Cache-Control"))
 	}
 	req, _ := http.NewRequest("GET", srv.URL+"/app.js", nil)
@@ -350,7 +350,7 @@ func TestSummaryCountsEveryAllowlistedRecord(t *testing.T) {
 		t.Fatalf("code %d", code)
 	}
 	resp, b := get(t, srv.URL+"/api/summary?minutes=5&api=api&colo=lhr")
-	if resp.StatusCode != 200 || resp.Header.Get("Cache-Control") != "no-store" ||
+	if resp.StatusCode != 200 || resp.Header.Get("Cache-Control") != "private, no-store" ||
 		resp.Header.Get("Content-Type") != "application/json" || resp.Header.Get("Content-Security-Policy") != csp {
 		t.Fatalf("%d %v", resp.StatusCode, resp.Header)
 	}
@@ -444,7 +444,7 @@ func TestStaticGzip(t *testing.T) {
 
 	res, b := fetch("/app.js", "deflate, gzip, br", "")
 	if res.Header.Get("Content-Encoding") != "gzip" || res.Header.Get("Vary") != "Accept-Encoding" ||
-		!strings.HasPrefix(res.Header.Get("Content-Type"), "text/javascript") || res.Header.Get("Cache-Control") != "no-cache" {
+		!strings.HasPrefix(res.Header.Get("Content-Type"), "text/javascript") || res.Header.Get("Cache-Control") != "private, no-cache" {
 		t.Fatalf("headers %v", res.Header)
 	}
 	zr, err := gzip.NewReader(bytes.NewReader(b))
@@ -555,7 +555,7 @@ func TestPublicConfig(t *testing.T) {
 	t.Parallel()
 	srv, _, _ := setup(t)
 	resp, b := get(t, srv.URL+"/config.json")
-	if resp.StatusCode != 200 || resp.Header.Get("Cache-Control") != "no-cache" || resp.Header.Get("Content-Type") != "application/json" {
+	if resp.StatusCode != 200 || resp.Header.Get("Cache-Control") != "private, no-cache" || resp.Header.Get("Content-Type") != "application/json" {
 		t.Fatalf("%d %v", resp.StatusCode, resp.Header)
 	}
 	want := `{"title":"Specter","version":"v1.2.3","apis":[{"name":"partner","label":"Partner API","host":"api.example.com"},{"name":"api","label":"API","host":"api.example.com"},{"name":"payments","label":"payments","host":"payments.example.com"}],"links":[],` +

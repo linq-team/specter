@@ -139,6 +139,8 @@ timeouts and total memory, are in [architecture.md](architecture.md#memory-bound
   after the new pod starts. A page that was disconnected during the rollout reloads at its next reconnect
   instead. Pages check a script, not the page, because CDNs such as Cloudflare strip `ETag` from HTML. A
   proxy or CDN that strips it from scripts too stops these reloads (see [troubleshooting](#troubleshooting)).
+  Every file is sent `Cache-Control: private, no-cache`, so browsers check for a new copy on each load. Keep
+  it: a CDN rule that caches scripts in the browser (a Browser Cache TTL override) can serve old code after a deploy.
 - Logpush retries batches that fail during the switch.
 - With Instant Logs, the two pods may briefly take the zone's
   [single session](cloudflare.md#instant-logs) from each other. The pod without it draws arcs from Logpush

@@ -22,7 +22,7 @@ var compressible = map[string]bool{".json": true, ".js": true, ".mjs": true, ".c
 // Shutdown up to 10s fit well inside it.
 const tagHold = time.Minute
 
-// static serves the embedded page. Embedded files have no mod time, so every response is no-cache
+// static serves the embedded page. Embedded files have no mod time, so every response is private, no-cache
 // with the build's ETag: browsers revalidate each load, and an open page reloads when the tag changes.
 func static(files fs.FS) http.Handler {
 	server := http.FileServerFS(files)
@@ -30,7 +30,9 @@ func static(files fs.FS) http.Handler {
 	gzTag := strings.TrimSuffix(tag, `"`) + `-gz"` // distinct, so a cached identity copy never validates as gzip
 	started := time.Now()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-cache")
+		// private: a CDN may rewrite plain no-cache into a long browser TTL (Cloudflare's Browser Cache TTL does),
+		// and stale cached modules after a deploy would run old code or mix two builds.
+		w.Header().Set("Cache-Control", "private, no-cache")
 		w.Header().Set("Vary", "Accept-Encoding")
 		name := strings.TrimPrefix(r.URL.Path, "/")
 		if name == "" {
