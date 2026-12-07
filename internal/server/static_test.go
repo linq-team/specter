@@ -119,31 +119,44 @@ func TestAssetsVersionOwnFiles(t *testing.T) {
 
 func TestStaticServesByVersion(t *testing.T) {
 	t.Parallel()
-	files := fstest.MapFS{"index.html": {Data: []byte(`<script src="/app.js"></script>`)}, "app.js": {Data: []byte("1")}}
+	files := fstest.MapFS{
+		"index.html":     {Data: []byte(`<script src="/boot.js"></script>`)},
+		"boot.js":        {Data: []byte(`import("/app.js");`)},
+		"app.js":         {Data: []byte("1")},
+		"vendor/lib.mjs": {Data: []byte("2")},
+	}
 	h := static(files)
 	tag, _, _ := assets(files)
 	v := strings.Trim(tag, `"`)
+	page, boot := `<script src="/boot.js?v=`+v+`"></script>`, `import("/app.js?v=`+v+`");`
 	for _, c := range []struct {
 		path, cache string
 		code        int
+		body        string
 	}{
-		{"/app.js?v=" + v, "public, max-age=31536000, immutable", http.StatusOK},
-		{"/app.js?v=0123abcd", "no-store", http.StatusNotFound}, // another build's
-		{"/app.js?v=", "no-store", http.StatusNotFound},
-		{"/app.js", "private, no-cache", http.StatusOK},
-		{"/?kiosk=1", "private, no-cache", http.StatusOK},
-		{"/?v=" + v, "public, max-age=31536000, immutable", http.StatusOK},
+		{"/app.js?v=" + v, "public, max-age=31536000, immutable", http.StatusOK, "1"},
+		{"/vendor/lib.mjs?v=" + v, "public, max-age=31536000, immutable", http.StatusOK, "2"},
+		{"/app.js?v=0123abcd", "no-store", http.StatusNotFound, ""}, // another build's
+		{"/app.js?v=", "no-store", http.StatusNotFound, ""},
+		{"/app.js", "private, no-cache", http.StatusOK, "1"},
+		// Another build's entry script gets this build's, which loads nothing when its ?v= differs.
+		{"/boot.js?v=0123abcd", "no-store", http.StatusOK, boot},
+		{"/boot.js?v=" + v, "public, max-age=31536000, immutable", http.StatusOK, boot},
+		{"/nope.js?v=" + v, "no-store", http.StatusNotFound, ""},
+		{"/vendor/?v=" + v, "no-store", http.StatusNotFound, ""}, // not a file: no listing kept for a year
+		// The page itself, whatever its query.
+		{"/?kiosk=1", "private, no-cache", http.StatusOK, page},
+		{"/?v=" + v, "private, no-cache", http.StatusOK, page},
+		{"/?v=0123abcd", "private, no-cache", http.StatusOK, page},
+		{"/index.html?v=" + v, "private, no-cache", http.StatusMovedPermanently, ""},
 	} {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequest("GET", c.path, nil))
 		if w.Code != c.code || w.Header().Get("Cache-Control") != c.cache {
 			t.Errorf("%s: %d %q, want %d %q", c.path, w.Code, w.Header().Get("Cache-Control"), c.code, c.cache)
 		}
-		if c.code == http.StatusOK && w.Header().Get("ETag") != tag {
-			t.Errorf("%s: etag %q, want %q", c.path, w.Header().Get("ETag"), tag)
-		}
-		if strings.HasPrefix(c.path, "/?") && w.Body.String() != `<script src="/app.js?v=`+v+`"></script>` {
-			t.Errorf("%s: body %q, want the versioned page", c.path, w.Body)
+		if c.code == http.StatusOK && (w.Header().Get("ETag") != tag || w.Body.String() != c.body) {
+			t.Errorf("%s: etag %q body %q, want %q %q", c.path, w.Header().Get("ETag"), w.Body, tag, c.body)
 		}
 	}
 }

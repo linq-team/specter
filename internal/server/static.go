@@ -32,6 +32,10 @@ func static(files fs.FS) http.Handler {
 	v := strings.Trim(tag, `"`)
 	gzTag := strings.TrimSuffix(tag, `"`) + `-gz"` // distinct, so a cached identity copy never validates as gzip
 	started := time.Now()
+	isFile := func(name string) bool {
+		fi, err := fs.Stat(files, name)
+		return err == nil && !fi.IsDir()
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Vary", "Accept-Encoding")
 		name := strings.TrimPrefix(r.URL.Path, "/")
@@ -40,22 +44,27 @@ func static(files fs.FS) http.Handler {
 		}
 		held := false
 		switch q := r.URL.Query(); {
-		case !q.Has("v"):
+		case !q.Has("v") || name == "index.html": // the page itself is always revalidated
 			w.Header().Set("Cache-Control", "private, no-cache")
 			held = (name == "boot.js" || r.Method == http.MethodHead && name == "index.html") && time.Since(started) < tagHold
-		case q.Get("v") == v:
+		case q.Get("v") == v && isFile(name):
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		case name == "boot.js":
+			// The entry script of another build's page, asked of this pod during a rollout. A 404 would leave
+			// that page nothing to retry with, so it gets this build's, which sees that the ?v= is not its own,
+			// loads nothing and reloads the page once a server answers. No cache may keep it under that URL.
+			w.Header().Set("Cache-Control", "no-store")
 		default:
-			// Another build's file, asked of this pod during a rollout. No cache may keep this answer under
-			// that build's URL, and boot.js reloads the page once a server answers.
+			// Another build's file, asked of this pod during a rollout, or no file. No cache may keep this
+			// answer under that URL, and boot.js reloads the page once a server answers.
 			w.Header().Set("Cache-Control", "no-store")
 			http.NotFound(w, r)
 			return
 		}
 		// .../index.html is left to the file server, which redirects it to the directory.
-		ours := !strings.HasSuffix(r.URL.Path, "/index.html")
+		redirect := strings.HasSuffix(r.URL.Path, "/index.html")
 		if !held { // held: uncompressed and no ETag, so open pages neither reload nor take this as a settled build
-			if b, ok := gz[name]; ok && ours && acceptsGzip(r.Header.Get("Accept-Encoding")) {
+			if b, ok := gz[name]; ok && !redirect && acceptsGzip(r.Header.Get("Accept-Encoding")) {
 				w.Header().Set("ETag", gzTag)
 				w.Header().Set("Content-Encoding", "gzip")
 				w.Header().Set("Content-Type", mime.TypeByExtension(path.Ext(name)))
@@ -64,7 +73,7 @@ func static(files fs.FS) http.Handler {
 			}
 			w.Header().Set("ETag", tag)
 		}
-		if b, ok := body[name]; ok && ours {
+		if b, ok := body[name]; ok && !redirect {
 			http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(b))
 			return
 		}

@@ -146,7 +146,8 @@ timeouts and total memory, are in [architecture.md](architecture.md#memory-bound
   check, pages of older builds), get `private, no-cache`. CDN settings such as Cloudflare's Browser Cache TTL
   no longer matter, but the CDN's cache key must include the query string (Cloudflare's default, Standard;
   not Ignore Query String). A pod asked for another build's file, as during a rollout, answers 404
-  `no-store`, and the page reloads once the server answers.
+  `no-store` (for the entry script `boot.js`, its own copy, which loads nothing). The page then reloads once
+  the server answers, revalidating its files first, so even a CDN that caches that answer cannot stop the page loading.
 - Logpush retries batches that fail during the switch.
 - With Instant Logs, the two pods may briefly take the zone's
   [single session](cloudflare.md#instant-logs) from each other. The pod without it draws arcs from Logpush
