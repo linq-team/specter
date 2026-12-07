@@ -63,3 +63,40 @@ func TestLiveMutesLogpushArcs(t *testing.T) {
 		t.Fatal("nil Live must not be fresh")
 	}
 }
+
+// Instant Logs replaces only Logpush: generic batches still draw arcs and leave the Logpush lag alone.
+func TestLiveDrawsGenericArcs(t *testing.T) {
+	t.Parallel()
+	h, cnt := hub.New(10, 5, time.Hour, hub.Identity("", false)), &metrics.Counters{}
+	live := NewLive(h, cnt, testCfg.API)
+	srv := httptest.NewServer(handler(h, fstest.MapFS{}, cnt, summary.New(1000, 1000), live))
+	t.Cleanup(srv.Close)
+	c, ctx := viewer(t, srv, h)
+
+	var rec event.Record
+	if err := json.Unmarshal([]byte(line(fmt.Sprintf(`,"EdgeStartTimestamp":%d`, time.Now().UnixNano()))), &rec); err != nil {
+		t.Fatal(err)
+	}
+	live.Add(rec, 1)
+	if !live.Fresh() {
+		t.Fatal("live should be fresh")
+	}
+	body := fmt.Sprintf(`{"ts":%d,"host":"api.example.com","status":200,"lat":51.5,"lon":-0.12}`, time.Now().UnixMilli())
+	if code := post(t, srv, "/ingest?format=generic", testutil.Gzip(body)); code != 204 {
+		t.Fatalf("code %d", code)
+	}
+	_, msg, err := c.Read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b event.Batch
+	if err := json.Unmarshal(msg, &b); err != nil {
+		t.Fatal(err)
+	}
+	if b.Live || len(b.Events) != 1 {
+		t.Fatalf("first message should be the generic batch, got %+v", b)
+	}
+	if lag := cnt.LogpushLagMs.Load(); lag != 0 {
+		t.Fatalf("generic batch set logpush lag %d", lag)
+	}
+}

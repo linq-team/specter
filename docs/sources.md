@@ -140,6 +140,8 @@ logs `ingest batch cut short` and counts it in `specter.ingest.truncated` (see [
 Send a batch every few seconds rather than one request per line. Each batch is drawn as it arrives, and the
 map plays each arc at its own timestamp, so short intervals give smoother motion and less lag.
 Specter samples at most 500 arcs per batch for browsers. Counters always include every record.
+Generic batches draw arcs even while [Instant Logs](cloudflare.md#instant-logs) is drawing Cloudflare's, which
+only replaces Logpush.
 
 ## Other CDNs and load balancers
 

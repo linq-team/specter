@@ -85,7 +85,7 @@ Every 30 seconds Specter pushes OTLP JSON with `service.name=specter` and `servi
 | `specter.viewers.dropped` | cumulative counter | Viewers disconnected for reading too slowly |
 | `specter.viewers` | gauge | Connected viewers |
 | `specter.live.fresh` | gauge | 1 while Instant Logs is drawing the arcs, 0 when Logpush is |
-| `specter.logpush.lag` | gauge (ms) | Age of the newest record in the last ingest batch |
+| `specter.logpush.lag` | gauge (ms) | Age of the newest record in the last Logpush batch. Generic batches do not set it |
 
 In Prometheus-compatible stores these usually appear as `specter_ingest_batches` and `specter_ingest_records`,
 possibly with a `_total` suffix, depending on your collector. Counters restart from zero with the process.
