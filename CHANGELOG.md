@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.2](https://github.com/linq-team/specter/compare/v0.1.1...v0.1.2) (2026-12-07)
+
+
+### Bug Fixes
+
+* **web:** version asset URLs so a CDN's browser cache cannot serve another build ([#7](https://github.com/linq-team/specter/issues/7)) ([bd5b25b](https://github.com/linq-team/specter/commit/bd5b25b241a4db506ec83721c44f57e3f96b730b))
+
 ## [0.1.1](https://github.com/linq-team/specter/compare/v0.1.0...v0.1.1) (2026-12-07)
 
 

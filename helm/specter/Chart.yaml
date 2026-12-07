@@ -15,8 +15,8 @@ kubeVersion: ">=1.30.0-0"
 # release-please bumps both on release (the end-of-line markers). release.yml sets them at publish:
 # tags publish 1.2.3 (appVersion 1.2.3), main publishes <next patch>-main.<run> (appVersion
 # sha-<12>), and adds the artifacthub.io/images annotation. appVersion is also the default image tag.
-version: 0.1.1 # x-release-please-version
-appVersion: "0.1.1" # x-release-please-version
+version: 0.1.2 # x-release-please-version
+appVersion: "0.1.2" # x-release-please-version
 annotations:
   artifacthub.io/license: MIT
   artifacthub.io/links: |
