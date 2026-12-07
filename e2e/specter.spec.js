@@ -202,6 +202,18 @@ test("outcome counts stay on one line", async ({ page }) => {
   }
 });
 
+test("endpoint paths in the card stay on one line", async ({ page }) => {
+  await page.goto("/");
+  const row = page.locator(".hot-row").first();
+  await expect(row).toBeVisible({ timeout: 30_000 });
+  await row.click();
+  await expect(page.locator("#card code")).not.toHaveCount(0);
+  for (const c of await page.locator("#card code").all()) {
+    const lines = await c.evaluate((el) => Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight)));
+    expect(lines, await c.textContent()).toBe(1); // the sample's paths fit; the count wraps under them instead
+  }
+});
+
 test("without WebGL the page says so instead of connecting forever", async ({ page }) => {
   await page.addInitScript(() => {
     const get = HTMLCanvasElement.prototype.getContext;
