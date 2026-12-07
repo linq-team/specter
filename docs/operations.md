@@ -13,7 +13,7 @@ restart clears the last 30 minutes of counters and the one-minute replay buffer.
 | `GET /config.json` | Public part of the config, for the page. |
 | `GET /api/summary` | Counters, hot routes and cards. Query: `minutes` (1 to 30, default 15), `api`, `colo`, `asn`, `lat` with `lon`. The page's default query (no filter, 15 minutes) is cached and never waits. Other queries, such as an open card, take turns; one that waits more than 5 seconds gets 503 `busy`. An unknown `api` or a malformed value returns 400, for example `bad minutes`. |
 | `GET /ws` | Websocket that streams arcs to the page. |
-| `GET /` and its files | The page. Every file's `ETag` names the build. Open pages check `HEAD /boot.js` to [reload after a deploy](#restarts-and-deploys). |
+| `GET /` and its files | The page. Every file's `ETag` names the build, and so does the `?v=` the page loads each file with ([caching](#restarts-and-deploys)). Open pages check `HEAD /boot.js` to [reload after a deploy](#restarts-and-deploys). |
 
 ```sh
 curl -s http://localhost:8080/healthz
@@ -140,8 +140,13 @@ timeouts and total memory, are in [architecture.md](architecture.md#memory-bound
   instead. Pages check a script, not the page, because CDNs such as Cloudflare strip `ETag` from HTML. They
   ask with `HEAD`, which a CDN may pass on as a `GET`, so the hold covers both. A proxy or CDN that strips
   `ETag` from scripts too stops these reloads (see [troubleshooting](#troubleshooting)).
-  Every file is sent `Cache-Control: private, no-cache`, so browsers check for a new copy on each load. Keep
-  it: a CDN rule that caches scripts in the browser (a Browser Cache TTL override) can serve old code after a deploy.
+- The page loads every file with the build's tag in its URL (`/app.js?v=<tag>`), sent
+  `Cache-Control: public, max-age=31536000, immutable`, so a reload after a deploy always runs the new build's
+  code, whatever a CDN or browser caches. The page itself, and files asked for without `?v=` (the deploy
+  check, pages of older builds), get `private, no-cache`. CDN settings such as Cloudflare's Browser Cache TTL
+  no longer matter, but the CDN's cache key must include the query string (Cloudflare's default, Standard;
+  not Ignore Query String). A pod asked for another build's file, as during a rollout, answers 404
+  `no-store`, and the page reloads once the server answers.
 - Logpush retries batches that fail during the switch.
 - With Instant Logs, the two pods may briefly take the zone's
   [single session](cloudflare.md#instant-logs) from each other. The pod without it draws arcs from Logpush

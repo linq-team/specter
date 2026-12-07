@@ -12,8 +12,9 @@
 export async function serverBuild() {
   try {
     // A script, not the page: CDNs such as Cloudflare strip ETag from HTML but not from scripts, and
-    // every file carries the same build tag.
-    const r = await fetch("/boot.js", { method: "HEAD", cache: "no-store", redirect: "manual" });
+    // every file carries the same build tag. Unversioned, unlike the quoted paths the server adds this
+    // build's ?v= to: a pod of another build answers those with 404.
+    const r = await fetch(new URL(import.meta.url).pathname, { method: "HEAD", cache: "no-store", redirect: "manual" });
     if (r.type === "opaqueredirect") return "signin";
     // Weak, and gzip's variant ("…-gz"), mark the same build; strip both so they compare equal.
     return r.status === 200 ? (r.headers.get("ETag")?.replace(/^W\//, "").replace(/-gz"$/, '"') ?? "") : null;

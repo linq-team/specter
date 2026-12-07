@@ -9,3 +9,4 @@ export class Map {
   fitBounds(bounds: [LngLat, LngLat], options?: object): this;
   getCanvas(): HTMLCanvasElement;
 }
+export function setWorkerUrl(url: string): void;

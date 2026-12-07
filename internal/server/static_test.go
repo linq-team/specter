@@ -1,13 +1,21 @@
 package server
 
 import (
+	"bytes"
+	"compress/gzip"
+	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"path"
+	"regexp"
 	"strings"
 	"testing"
 	"testing/fstest"
 	"testing/synctest"
 	"time"
+
+	"github.com/linq-team/specter/web"
 )
 
 func TestStaticHoldsBuildTagAtStart(t *testing.T) {
@@ -56,5 +64,114 @@ func TestStaticHoldsBuildTagAtStart(t *testing.T) {
 				}
 			}
 		}
+	})
+}
+
+func TestAssetsVersionOwnFiles(t *testing.T) {
+	t.Parallel()
+	js := strings.Repeat(`import("/app.js"); fetch("/config.json");`, 20) // long enough to be kept gzipped
+	page := `<link href="/style.css"><script src="/boot.js"></script><a href="/?kiosk=1">"/style.css.map" "/nope.js"`
+	files := fstest.MapFS{
+		"index.html":         {Data: []byte(page)},
+		"boot.js":            {Data: []byte(js)},
+		"app.js":             {Data: []byte(`import "/vendor/lib/lib.mjs";`)},
+		"style.css":          {Data: []byte("a{}")},
+		"vendor/lib/lib.mjs": {Data: []byte("export {};")},
+		"logo.png":           {Data: []byte(`"/app.js"`)}, // not text: never rewritten
+	}
+	tag, body, gz := assets(files)
+	v := "?v=" + strings.Trim(tag, `"`)
+	want := map[string]string{
+		"index.html": `<link href="/style.css` + v + `"><script src="/boot.js` + v + `"></script><a href="/?kiosk=1">"/style.css.map" "/nope.js"`,
+		"boot.js":    strings.ReplaceAll(js, `"/app.js"`, `"/app.js`+v+`"`),
+		"app.js":     `import "/vendor/lib/lib.mjs` + v + `";`,
+	}
+	if len(body) != len(want) {
+		t.Fatalf("rewrote %d files, want %d: %q", len(body), len(want), body)
+	}
+	for name, w := range want {
+		if string(body[name]) != w {
+			t.Errorf("%s:\n got %s\nwant %s", name, body[name], w)
+		}
+	}
+	if len(gz) == 0 {
+		t.Fatal("nothing gzipped")
+	}
+	for name, z := range gz {
+		zr, err := gzip.NewReader(bytes.NewReader(z))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, _ := io.ReadAll(zr)
+		if w, ok := body[name]; ok && !bytes.Equal(got, w) || !ok && !bytes.Equal(got, files[name].Data) {
+			t.Errorf("gzip of %s is not the file served plain", name)
+		}
+	}
+	// Every pod of a build must name it alike, and another build differently.
+	if again, _, _ := assets(files); again != tag {
+		t.Fatalf("tag %s, then %s", tag, again)
+	}
+	files["style.css"] = &fstest.MapFile{Data: []byte("b{}")}
+	if other, _, _ := assets(files); other == tag {
+		t.Fatal("tag did not change with content")
+	}
+}
+
+func TestStaticServesByVersion(t *testing.T) {
+	t.Parallel()
+	files := fstest.MapFS{"index.html": {Data: []byte(`<script src="/app.js"></script>`)}, "app.js": {Data: []byte("1")}}
+	h := static(files)
+	tag, _, _ := assets(files)
+	v := strings.Trim(tag, `"`)
+	for _, c := range []struct {
+		path, cache string
+		code        int
+	}{
+		{"/app.js?v=" + v, "public, max-age=31536000, immutable", http.StatusOK},
+		{"/app.js?v=0123abcd", "no-store", http.StatusNotFound}, // another build's
+		{"/app.js?v=", "no-store", http.StatusNotFound},
+		{"/app.js", "private, no-cache", http.StatusOK},
+		{"/?kiosk=1", "private, no-cache", http.StatusOK},
+		{"/?v=" + v, "public, max-age=31536000, immutable", http.StatusOK},
+	} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", c.path, nil))
+		if w.Code != c.code || w.Header().Get("Cache-Control") != c.cache {
+			t.Errorf("%s: %d %q, want %d %q", c.path, w.Code, w.Header().Get("Cache-Control"), c.code, c.cache)
+		}
+		if c.code == http.StatusOK && w.Header().Get("ETag") != tag {
+			t.Errorf("%s: etag %q, want %q", c.path, w.Header().Get("ETag"), tag)
+		}
+		if strings.HasPrefix(c.path, "/?") && w.Body.String() != `<script src="/app.js?v=`+v+`"></script>` {
+			t.Errorf("%s: body %q, want the versioned page", c.path, w.Body)
+		}
+	}
+}
+
+// The shipped page: every module, script and stylesheet it loads is versioned, and nothing else changed.
+func TestShippedPageIsVersioned(t *testing.T) {
+	t.Parallel()
+	tag, body, _ := assets(web.FS)
+	v := "?v=" + strings.Trim(tag, `"`)
+	unversioned := regexp.MustCompile(`(from |import\(|src=|href=|setWorkerUrl\()"/[^"?]*"`)
+	if len(body) == 0 || !bytes.Contains(body["index.html"], []byte(`src="/boot.js`+v+`"`)) {
+		t.Fatalf("index.html not versioned: %s", body["index.html"])
+	}
+	_ = fs.WalkDir(web.FS, ".", func(name string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !compressible[path.Ext(name)] {
+			return err
+		}
+		orig, _ := fs.ReadFile(web.FS, name)
+		b, ok := body[name]
+		if !ok {
+			b = orig
+		}
+		if got := strings.ReplaceAll(string(b), v, ""); got != string(orig) {
+			t.Errorf("%s: changed beyond adding %s", name, v)
+		}
+		if m := unversioned.FindAll(b, -1); m != nil {
+			t.Errorf("%s: unversioned %q (a path not in web/?)", name, m)
+		}
+		return nil
 	})
 }
