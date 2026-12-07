@@ -67,7 +67,8 @@ type Options struct {
 	// Live may be nil (no Instant Logs): Logpush then draws every arc.
 	Live   *Live
 	Config *config.Config
-	// IngestToken is the bearer token POST /ingest requires; empty leaves it open.
+	// IngestToken is the bearer token POST /ingest requires, or several separated by commas
+	// (see IngestTokens); any one of them is accepted. Empty leaves it open.
 	IngestToken string
 	// Version is the build, shown in /config.json.
 	Version string
@@ -75,7 +76,7 @@ type Options struct {
 
 type app struct {
 	Options
-	token  *[sha256.Size]byte // of IngestToken; nil when ingest is open
+	tokens [][sha256.Size]byte // of IngestTokens(IngestToken)
 	slots  chan struct{}
 	public []byte
 	names  []string
@@ -84,9 +85,8 @@ type app struct {
 // Handler serves every route.
 func Handler(o Options) http.Handler {
 	a := &app{Options: o, slots: make(chan struct{}, ingestConcurrency), public: o.Config.Public(o.Version), names: o.Config.Names()}
-	if o.IngestToken != "" {
-		sum := sha256.Sum256([]byte(o.IngestToken))
-		a.token = &sum
+	for _, t := range IngestTokens(o.IngestToken) {
+		a.tokens = append(a.tokens, sha256.Sum256([]byte(t)))
 	}
 	mux := http.NewServeMux()
 	handle(mux, "POST /ingest", a.serveIngest)
@@ -116,15 +116,32 @@ func handle(mux *http.ServeMux, pattern string, f http.HandlerFunc) {
 	})
 }
 
-// authorized checks the bearer token. Both sides are hashed first, so the comparison
-// takes the same time whatever the length of the guess.
+// IngestTokens splits SPECTER_INGEST_TOKEN on commas, trims the spaces around each token
+// and drops empty entries.
+func IngestTokens(s string) []string {
+	var out []string
+	for t := range strings.SplitSeq(s, ",") {
+		if t = strings.TrimSpace(t); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// authorized checks the bearer token against every configured token. Both sides are hashed
+// first and every entry is compared, so the time taken depends neither on the guess nor on
+// which token it matches.
 func (a *app) authorized(r *http.Request) bool {
-	if a.token == nil {
+	if a.IngestToken == "" {
 		return true
 	}
 	scheme, token, _ := strings.Cut(r.Header.Get("Authorization"), " ")
-	sum := sha256.Sum256([]byte(token))
-	return strings.EqualFold(scheme, "Bearer") && subtle.ConstantTimeCompare(sum[:], a.token[:]) == 1
+	sum := sha256.Sum256([]byte(strings.TrimSpace(token))) // RFC 6750 allows several spaces after the scheme
+	match := 0
+	for _, t := range a.tokens {
+		match |= subtle.ConstantTimeCompare(sum[:], t[:])
+	}
+	return strings.EqualFold(scheme, "Bearer") && match == 1
 }
 
 func (a *app) serveIngest(w http.ResponseWriter, r *http.Request) {

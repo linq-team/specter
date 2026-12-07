@@ -71,6 +71,10 @@ func run(ctx context.Context, getenv func(string) string) error {
 		slog.Warn("identityHeader is trusted as sent: only expose Specter through the proxy that sets it", "header", cfg.IdentityHeader)
 	}
 	ingestToken := getenv("SPECTER_INGEST_TOKEN")
+	if ingestToken != "" && len(server.IngestTokens(ingestToken)) == 0 {
+		return errors.New("SPECTER_INGEST_TOKEN holds no token, only commas or spaces: " +
+			"set one token, or several separated by commas")
+	}
 	if ingestToken == "" {
 		if getenv("SPECTER_ALLOW_OPEN_INGEST") != "1" {
 			return errors.New("SPECTER_INGEST_TOKEN is unset: set it (openssl rand -hex 32 makes one), " +

@@ -38,15 +38,24 @@ Senders send it as `Authorization: Bearer <token>`. Logpush sends it through the
 `header_Authorization=Bearer%20<token>` (see [cloudflare.md](cloudflare.md#option-b-cloudflare-api)), and the
 Vector examples read it from their own `SPECTER_INGEST_TOKEN`.
 
+`SPECTER_INGEST_TOKEN` can hold several tokens separated by commas, for example `<logpush token>,<collector token>`.
+A request with any one of them is accepted. Give each sender its own token, and you can replace or revoke one
+sender's token without touching the others. Spaces around each token are trimmed and empty entries ignored.
+Specter compares every token in constant time and never logs a token or which one matched.
+Specter refuses to start if the value holds only commas and spaces (`SPECTER_INGEST_TOKEN holds no token`).
+
 With the Helm chart, the token goes in the Secret named by `existingSecret`. The chart refuses to render
 without it unless you set `allowOpenIngest: true` (see the
 [chart README](../helm/specter/README.md#running-without-an-ingest-token)).
 
-Specter reads the token only at start. To rotate it:
+Specter reads the tokens only at start. To rotate a token without any 401:
 
-1. Change it in Specter's environment or Secret and restart Specter. With Helm, run the
-   `kubectl rollout restart` command that `helm install` printed (`deploy/specter` for a release named `specter`).
-2. Change it in every sender right away. Batches sent with the old token in between get 401.
+1. Add the new token after the old one, `<old>,<new>`, in Specter's environment or Secret, and restart Specter.
+   With Helm, run the `kubectl rollout restart` command that `helm install` printed (`deploy/specter` for a
+   release named `specter`). Both tokens now work.
+2. Switch each sender that used the old token to the new one.
+3. Once every one of them has switched, remove the old token and restart Specter again. A sender still on it
+   gets 401 from then on.
 
 ## Option 1: Cloudflare Tunnel and Access (recommended on Cloudflare)
 
