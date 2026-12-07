@@ -8,7 +8,7 @@
 A live world map of your HTTP traffic, drawn from CDN logs. Every request is an arc from the client, through
 the edge location that served it, to your origin, colored by outcome: OK, 4xx, 5xx, edge error or blocked.
 
-![Specter showing live traffic arcs from clients through Cloudflare edge locations to an origin in Virginia](docs/img/map.png)
+![Animated demo of Specter in kiosk mode: live request arcs fly from clients around the world through CDN edge locations to an origin in Virginia, colored by outcome, above a stats strip with the worst hot route and per-minute counts of requests, client errors, server errors, edge errors and blocked requests](docs/img/demo.gif)
 
 Put it on a wall display, or open it during an incident to see whether errors are global, regional or from
 one network. It reads Cloudflare Logpush and Instant Logs directly, and ALB, CloudFront, Fastly, nginx or any
