@@ -1,11 +1,13 @@
 name: Labeler
 on:
-  # pull_request_target so fork PRs can be labeled. Safe: the workflow never checks out PR code.
-  pull_request_target:
+  # Not pull_request_target: GitHub blocks it by default in public repos. A fork PR's token is read-only,
+  # so only branches of this repo are labeled; maintainers label fork PRs by hand.
+  pull_request:
     types: [opened, synchronize, reopened]
 permissions: {}
 jobs:
   label:
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
