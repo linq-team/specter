@@ -456,3 +456,13 @@ func TestQuerySinceIsStoreStart(t *testing.T) {
 		t.Fatalf("since = %d, want store start", r.Since)
 	}
 }
+
+func TestQueryClampsMinutes(t *testing.T) {
+	t.Parallel()
+	s := New(10, 10)
+	for _, c := range []struct{ in, want int }{{1, 1}, {DefaultMinutes, DefaultMinutes}, {Window, Window}, {0, 1}, {-5, 1}, {Window + 1, Window}, {1 << 40, Window}} {
+		if r := s.query(Filter{}, c.in, time.Now()); r.WindowMinutes != c.want || len(r.PerMinute) != c.want {
+			t.Errorf("minutes %d: window %d with %d minutes, want %d", c.in, r.WindowMinutes, len(r.PerMinute), c.want)
+		}
+	}
+}

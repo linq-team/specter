@@ -319,6 +319,12 @@ func (s *Store) Query(ctx context.Context, f Filter, minutes int, now time.Time)
 func isDefault(f Filter, minutes int) bool { return f.zero() && minutes == DefaultMinutes }
 
 func (s *Store) query(f Filter, minutes int, now time.Time) Response {
+	// The HTTP handler already rejects other values; this keeps the allocation bounded for any caller.
+	if minutes < 1 {
+		minutes = 1
+	} else if minutes > Window {
+		minutes = Window
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cacheable := isDefault(f, minutes)
