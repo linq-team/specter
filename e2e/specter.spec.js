@@ -303,16 +303,28 @@ const tagged = (origin) =>
     .poll(() => fetch(`${origin}/boot.js`, { method: "HEAD" }).then((r) => r.headers.get("etag")), { message: `${origin} tagged`, timeout: 70_000 })
     .toBeTruthy();
 
-// A stand-in for a CDN in front of `target` that strips ETag from HTML and JSON and asks for scripts with
-// GET when the browser sent HEAD, as Cloudflare does, and passes everything else through, websockets
-// included. Node sends a HEAD response's headers only. While the server is down requests fail, as they
-// would without the proxy.
-const strippingProxy = async (target) => {
+// A stand-in for a CDN in front of `target` that, as Cloudflare does, strips ETag from HTML and JSON, asks
+// for scripts with GET when the browser sent HEAD, and tells browsers to cache scripts for 4 hours (its
+// default Browser Cache TTL, which replaces any shorter origin TTL, even private, no-cache; here, the worst
+// case, also on errors and no-store). It passes everything else through, websockets included. Node sends a
+// HEAD response's headers only. While the server is down requests fail, as they would without the proxy.
+// With `stray`, the first request that starts with stray.path goes to stray.origin instead, as one would to
+// the other pod in a rollout, and `strays` records the status and Cache-Control that pod answered.
+const strippingProxy = async (target, stray) => {
   const { hostname, port } = new URL(target);
+  const strays = [];
+  let strayed = false;
   const proxy = http.createServer((req, res) => {
-    const method = req.method === "HEAD" && /\.js(\?|$)/.test(req.url) ? "GET" : req.method;
-    const up = http.request({ hostname, port, path: req.url, method, headers: req.headers, agent: false }, (r) => {
+    const script = /\.js(\?|$)/.test(req.url);
+    const method = req.method === "HEAD" && script ? "GET" : req.method;
+    const away = !strayed && !!stray && req.url.startsWith(stray.path);
+    strayed ||= away;
+    const to = away ? new URL(stray.origin) : { hostname, port };
+    const up = http.request({ hostname: to.hostname, port: to.port, path: req.url, method, headers: req.headers, agent: false }, (r) => {
+      if (away) strays.push([r.statusCode, r.headers["cache-control"]]);
       if (/^(text\/html|application\/json)/.test(r.headers["content-type"] ?? "")) delete r.headers.etag;
+      const maxAge = Number(/max-age=(\d+)/.exec(r.headers["cache-control"] ?? "")?.[1] ?? 0);
+      if (script && maxAge < 14400) r.headers["cache-control"] = "public, max-age=14400";
       res.writeHead(r.statusCode, r.headers);
       r.on("error", () => res.destroy()).pipe(res);
     });
@@ -334,6 +346,7 @@ const strippingProxy = async (target) => {
   await new Promise((listening) => proxy.listen(0, "127.0.0.1", listening));
   return {
     origin: `http://127.0.0.1:${proxy.address().port}`,
+    strays,
     close: () => {
       proxy.close();
       proxy.closeAllConnections();
@@ -344,7 +357,9 @@ const strippingProxy = async (target) => {
 test.describe("failures and deploys", () => {
   // Chromium, Firefox and WebKit each log failed requests and websockets their own way.
   test.use({
-    expectedErrors: [/Failed to load resource|WebSocket|can.t establish a connection|status of 500|could not load the (page|map)|Worker failed to load/i],
+    expectedErrors: [
+      /Failed to load resource|WebSocket|can.t establish a connection|status of 500|could not load the (page|map)|Worker failed to load|disallowed MIME type/i,
+    ],
   });
 
   test("a failing /api/summary blanks the counts and says why on the wall", async ({ page }) => {
@@ -366,7 +381,7 @@ test.describe("failures and deploys", () => {
   test("a module that fails to load heals with a reload", async ({ page }) => {
     test.slow(); // the retry waits out the server's first minute
     await tagged(baseURL);
-    await page.route("/insights.js", (route) => route.abort(), { times: 1 });
+    await page.route(/\/insights\.js\?v=/, (route) => route.abort(), { times: 1 });
     await page.goto("/?kiosk=1#US");
     await expect(page.locator("#status")).toHaveText(/^could not load the page/);
     await expect(page.locator("#status")).toHaveText(/^live/, { timeout: 30_000 });
@@ -374,14 +389,34 @@ test.describe("failures and deploys", () => {
     expect(page.url()).toMatch(/\/\?kiosk=1#US$/);
   });
 
+  // Behind a CDN that tells browsers to keep even the other pod's answer, the worst case, the page heals still:
+  // also when that answer is the entry script, which runs before anything that could retry.
+  for (const file of ["boot.js", "app.js"]) {
+    test(`${file} asked of another build's pod during a rollout heals with a reload, behind a CDN that caches the answer`, async ({ page, server }) => {
+      test.slow(); // the retry waits out the server's first minute
+      await tagged(baseURL);
+      await server.start("specter-old"); // the old pod, still answering some requests
+      const proxy = await strippingProxy(baseURL, { path: `/${file}?v=`, origin: server.origin });
+      await page.goto(`${proxy.origin}/?kiosk=1#US`);
+      await expect(page.locator("#status")).toHaveText(/^could not load the page/);
+      // For boot.js the old pod sends its own, which sees that the ?v= is not its own and loads nothing.
+      expect(proxy.strays, "the old pod's answer, which no cache may keep").toEqual([[file === "boot.js" ? 200 : 404, "no-store"]]);
+      await expect(page.locator("#status")).toHaveText(/^live/, { timeout: 30_000 });
+      await expect(page.locator("#kiosk-strip")).toBeVisible();
+      expect(await page.evaluate(() => window.specterOld), "the new build's code runs").toBeUndefined();
+      proxy.close();
+    });
+  }
+
   test("a failed /world.json heals with a reload", async ({ page }) => {
     test.slow(); // the retry waits out the server's first minute
     await tagged(baseURL);
-    await page.route("/world.json", (route) => route.fulfill({ status: 500 }), { times: 1 });
+    await page.route(/\/world\.json\?v=/, (route) => route.fulfill({ status: 500 }), { times: 1 });
     const worlds = [];
-    page.on("response", (r) => r.url().endsWith("/world.json") && worlds.push(r.status()));
+    page.on("response", (r) => /\/world\.json\?v=/.test(r.url()) && worlds.push(r.status()));
     await page.goto("/?kiosk=1&cycle=0#US"); // cycle=0: a view change would draw the map without its land
-    await expect.poll(() => worlds, { message: "world refetched after a reload", timeout: 30_000 }).toEqual([500, 200]);
+    // The retry may revalidate the file before it reloads, so a 200 can come twice.
+    await expect.poll(() => [worlds[0], worlds.at(-1)], { message: "world refetched", timeout: 30_000 }).toEqual([500, 200]);
     await expect.poll(() => fxPixels(page), { message: "map loaded and drawing" }).toBeGreaterThan(0);
     expect(page.url()).toMatch(/\/\?kiosk=1&cycle=0#US$/);
   });
@@ -471,7 +506,7 @@ test.describe("failures and deploys", () => {
   });
 
   for (const proxied of [false, true]) {
-    const behind = proxied ? ", behind a proxy that strips ETag from HTML and JSON" : "";
+    const behind = proxied ? ", behind a CDN that strips ETag from HTML and JSON and caches scripts for 4 hours" : "";
     test(`a new deploy on the same port reloads a kiosk onto the new build, keeping its URL${behind}`, async ({ page, server }) => {
       // The deploy handshake is the server's and the page's; the tests above cover the reload itself in every browser.
       test.skip(test.info().project.name !== "chromium", "two minutes per run");
@@ -486,6 +521,7 @@ test.describe("failures and deploys", () => {
       const learned = page.waitForResponse((r) => r.request().method() === "HEAD" && !!r.headers().etag, { timeout: 120_000 }); // the page learns its build
       await page.goto(url);
       await expect(page.locator("#status")).toHaveText(/^live/);
+      expect(await page.evaluate(() => window.specterOld), "the old build's code runs").toBe(true);
       await tagged(origin);
       if (proxy) expect((await fetch(origin, { method: "HEAD" })).headers.get("etag"), "the proxy strips the page's ETag").toBeNull();
       await page.clock.fastForward("01:00");
@@ -512,6 +548,7 @@ test.describe("failures and deploys", () => {
       expect(page.url()).toBe(url);
       expect(await page.evaluate(() => window.firstLoad)).toBeUndefined();
       await expect(page.locator("#status")).toHaveText(/^live/);
+      expect(await page.evaluate(() => window.specterOld), "the new build's code runs, not scripts cached from the old one").toBeUndefined();
       await expect(page.locator("#kiosk-strip")).toBeVisible();
       proxy?.close();
     });

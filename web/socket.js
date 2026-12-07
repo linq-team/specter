@@ -9,7 +9,9 @@ export let lastBatchWall = 0; // wall ms of the last batch (heartbeats don't cou
 let skew = Infinity; // viewer clock minus server clock, ms: the smallest gap seen since connecting
 export const serverNow = () => Date.now() - (skew === Infinity ? 0 : skew);
 
-let build = "";
+// This code's build: the server loads each file with its build tag as ?v=. Its ETag holds the same tag,
+// maybe weak (W/"…") or as gzip's variant ("…-gz").
+const build = new URL(import.meta.url).searchParams.get("v") ?? "";
 let recheck = 0;
 // Open tabs and kiosks never refetch their JS, so reload when a reconnect finds a new deploy.
 // No tag (down, signed out) is no answer: the next reconnect asks again. A new pod holds its tag for
@@ -21,8 +23,7 @@ async function checkBuild(tries = 3) {
     recheck = setTimeout(checkBuild, 60000 + Math.random() * 30000, tries - 1);
   }
   if (!tag || tag === "signin") return;
-  if (build && tag !== build) location.reload();
-  build ||= tag;
+  if (!tag.includes(build)) location.reload();
 }
 
 /**

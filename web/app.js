@@ -1,7 +1,7 @@
 // @ts-check
 // Wires the page together: config, panel, views and status here; arcs in fx.js, the feed in
 // socket.js, hot routes and the card in insights.js, the wall display in kiosk.js.
-import { Map as MapLibre } from "/vendor/maplibre/maplibre-gl.mjs";
+import { Map as MapLibre, setWorkerUrl } from "/vendor/maplibre/maplibre-gl.mjs";
 import { reloadWhenUp, retryLoad, started } from "/boot.js";
 import { dataDelay, reduceMotion, redraw, startFx } from "/fx.js";
 import { initInsights } from "/insights.js";
@@ -77,6 +77,9 @@ $("panel").addEventListener("change", (e) => {
 // --- Map and views ---
 /** @type {MapLibre} */
 let map;
+// MapLibre's own worker URL carries its version as ?v=, which the server refuses as another build's;
+// the server versions this quoted path with the build instead.
+setWorkerUrl("/vendor/maplibre/maplibre-gl-worker.mjs");
 try {
   map = new MapLibre({
     container: "map",

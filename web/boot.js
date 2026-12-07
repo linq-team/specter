@@ -12,11 +12,11 @@
 export async function serverBuild() {
   try {
     // A script, not the page: CDNs such as Cloudflare strip ETag from HTML but not from scripts, and
-    // every file carries the same build tag.
-    const r = await fetch("/boot.js", { method: "HEAD", cache: "no-store", redirect: "manual" });
+    // every file carries the same build tag. Unversioned, unlike the quoted paths the server adds this
+    // build's ?v= to: those name one build, and this asks which build the server runs.
+    const r = await fetch(new URL(import.meta.url).pathname, { method: "HEAD", cache: "no-store", redirect: "manual" });
     if (r.type === "opaqueredirect") return "signin";
-    // Weak, and gzip's variant ("…-gz"), mark the same build; strip both so they compare equal.
-    return r.status === 200 ? (r.headers.get("ETag")?.replace(/^W\//, "").replace(/-gz"$/, '"') ?? "") : null;
+    return r.status === 200 ? (r.headers.get("ETag") ?? "") : null;
   } catch {
     return null; // offline
   }
@@ -41,7 +41,17 @@ export async function reloadWhenUp(still = () => true) {
     // A sign-in redirect counts as up: the login page signs the kiosk back in. A 200 untagged for longer
     // than any pod's hold means something in front strips the tag, and Specter is up anyway. So a failure
     // in a new pod's first minute heals up to about 100s later.
-    if (tag || (bare && Date.now() - bare > 90000)) return location.reload();
+    if (tag || (bare && Date.now() - bare > 90000)) {
+      // Revalidate this page's files first: a CDN may tell the browser to keep a failed answer, such as another
+      // build's pod's in a rollout, and a plain reload would take it from the cache again.
+      if (tag !== "signin") {
+        const files = performance.getEntriesByType("resource").map((e) => e.name);
+        const ours = new Set(files.filter((u) => u.startsWith(`${location.origin}/`) && u.includes("?v=")));
+        const revalidated = Promise.all([...ours].map((u) => fetch(u, { cache: "no-cache" }).catch(() => {})));
+        await Promise.race([revalidated, new Promise((r) => setTimeout(r, 10000))]); // a stuck request must not stop the reload
+      }
+      return location.reload();
+    }
   }
   reloading = false;
 }
@@ -72,7 +82,11 @@ export function started() {
   } catch {}
 }
 
-import("/app.js").catch((err) => {
+// The server adds its build's ?v= to each quoted path of its files, so one that differs from this module's
+// own means a page of another build asked this server for it, as in a rollout: then load nothing.
+const app = "/app.js";
+const own = new URL(app, location.href).search === new URL(import.meta.url).search;
+(own ? import(app) : Promise.reject(new Error("the server runs another build"))).catch((err) => {
   console.error("could not load the page, retrying:", err);
   const status = document.getElementById("status");
   if (status) status.textContent = `could not load the page (${err?.message ?? err}), retrying`;
