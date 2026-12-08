@@ -197,7 +197,9 @@ func TestOTLPWideResourceIsFoldedOnce(t *testing.T) {
 	if err != nil || bad != 100_000 {
 		t.Fatalf("bad %d err %v", bad, err)
 	}
-	if d := time.Since(start); d > 5*time.Second {
+	// Folding per record would be 10^10 attribute steps: many minutes. Linear takes seconds, even under
+	// -race on a busy runner, so a minute separates the two without flaking.
+	if d := time.Since(start); d > time.Minute {
 		t.Fatalf("took %v", d)
 	}
 }
