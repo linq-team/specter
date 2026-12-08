@@ -86,7 +86,8 @@ func (f *otlpFields) set(a otlpAttr) {
 		}
 	}
 	status := func(dst **int) {
-		if n, ok := v.int(); ok {
+		// Status codes have three digits; anything longer stays unset and the record fails validation.
+		if n, ok := v.int(); ok && n >= 0 && n <= 999 {
 			i := int(n)
 			*dst = &i
 		}

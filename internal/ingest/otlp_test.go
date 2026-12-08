@@ -61,6 +61,7 @@ func TestOTLPValues(t *testing.T) {
 			func(r event.Record) bool { return r.EdgeResponseStatus == 603 && r.Outcome() == event.ClientError }},
 		{"fractional status is unset", otlpDoc("", logRec(append(located, kv("specter.status", `"doubleValue":200.5`))...)), nil},
 		{"status out of range", otlpDoc("", logRec(append(located, kv("specter.status", `"intValue":"700"`))...)), nil},
+		{"status beyond 32 bits", otlpDoc("", logRec(append(located, kv("specter.status", `"intValue":"4294967496"`))...)), nil},
 		{"doubleValue as a string", otlpDoc("", logRec(hostAttr, okAttr, kv("geo.location.lat", `"doubleValue":"1.5"`), lonAttr)),
 			func(r event.Record) bool { return r.ClientLatitude == 1.5 }},
 		{"coordinate from intValue", otlpDoc("", logRec(hostAttr, okAttr, kv("geo.location.lat", `"intValue":"51"`), lonAttr)),
