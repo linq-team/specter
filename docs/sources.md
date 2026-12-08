@@ -1,14 +1,15 @@
 # Traffic sources
 
-Traffic sources other than Cloudflare Logpush: the generic format, `curl` examples, and what the responses
-mean. For ALB, CloudFront, Fastly, nginx or JSON logs, see [Vector](#other-cdns-and-load-balancers).
+Traffic sources other than Cloudflare Logpush: the generic format, OpenTelemetry logs, `curl` examples, and
+what the responses mean. For ALB, CloudFront, Fastly, nginx or JSON logs, see [Vector](#other-cdns-and-load-balancers).
 
-Specter accepts two formats on `POST /ingest`:
+Specter accepts three formats on `POST /ingest`:
 
 | URL | Format |
 | --- | --- |
 | `/ingest` | Cloudflare Logpush `http_requests` NDJSON. See [cloudflare.md](cloudflare.md). |
 | `/ingest?format=generic` | Generic NDJSON, for any other source. Described below. |
+| `/ingest?format=otlp` | OpenTelemetry logs over OTLP/HTTP JSON, from an OpenTelemetry Collector. See [OpenTelemetry](#opentelemetry-otlphttp-logs). |
 
 Any other `format` value returns 400.
 
@@ -22,7 +23,7 @@ One JSON object per line. The body may be gzip-compressed (detected from the con
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `ts` | string or number | yes | Request start time. See [Timestamps](#timestamps). |
+| `ts` | string or number | yes | When the request happened; arcs play at this time. See [Timestamps](#timestamps). |
 | `host` | string | yes | Request host. Matched against `apis` in the [config](configuration.md#apis). |
 | `status` | int | yes | Status code returned to the client, from 100 to 699. 6xx is for SIP global failures. |
 | `lat` | number | yes | Client latitude. |
@@ -121,12 +122,12 @@ go run ./scripts/send-sample http://localhost:8080/ingest 500
 | --- | --- |
 | 204 | Batch accepted. |
 | 200 `ok` | Every line parsed, but none matched an API rule (also the answer to an empty body). |
-| 400 `unknown format` | `format` is not empty or `generic`. |
+| 400 `unknown format` | `format` is not empty, `generic` or `otlp`. |
 | 400 `no parsable records` | No line matched an API rule and at least one line failed to parse. Usually a format problem. |
 | 400 `bad body` | The body could not be read, for example broken gzip, before any record was counted. |
 | 401 `unauthorized` | The bearer token is missing or does not match `SPECTER_INGEST_TOKEN`. |
 | 413 `too large` | Over the [ingest size limits](architecture.md#memory-bounds) for the body or one line, before any record was counted. Send smaller batches. |
-| 503 `busy` | Two batches are already being processed. Retry shortly. |
+| 503 `busy` | Two batches are already being processed. Retry shortly; the response says `Retry-After: 1`. |
 
 Some unparsable lines in an otherwise good batch still return 204. Specter logs them as `unparsable ingest lines`.
 
@@ -140,8 +141,143 @@ logs `ingest batch cut short` and counts it in `specter.ingest.truncated` (see [
 Send a batch every few seconds rather than one request per line. Each batch is drawn as it arrives, and the
 map plays each arc at its own timestamp, so short intervals give smoother motion and less lag.
 Specter samples at most 500 arcs per batch for browsers. Counters always include every record.
-Generic batches draw arcs even while [Instant Logs](cloudflare.md#instant-logs) is drawing Cloudflare's, which
-only replaces Logpush.
+Generic and OTLP batches draw arcs even while [Instant Logs](cloudflare.md#instant-logs) is drawing Cloudflare's,
+which only replaces Logpush.
+
+## OpenTelemetry (OTLP/HTTP logs)
+
+An [OpenTelemetry Collector](https://opentelemetry.io/docs/collector/) can send log records straight to
+`POST /ingest?format=otlp`, one `ExportLogsServiceRequest` per request in the OTLP/HTTP JSON encoding. Each log
+record is one request on the map. The collector's exporter defaults to protobuf, which Specter does not accept,
+so set `encoding: json`. gRPC is not accepted either. The body may be gzip-compressed (detected from the content).
+
+### Attributes
+
+Specter reads only these attributes. Each value follows the rules of its [generic field](#generic-ndjson-format):
+
+| Attribute | Generic field | Required | Value |
+| --- | --- | --- | --- |
+| `specter.host` | `host` | yes | string |
+| `specter.status` | `status` | yes | int, 100 to 699 |
+| `geo.location.lat`, `geo.location.lon` | `lat`, `lon` | yes | double |
+| `specter.path` | `path` | no | string |
+| `specter.method` | `method` | no | string |
+| `specter.origin_status` | `origin_status` | no | int |
+| `specter.colo` | `colo` | no | string |
+| `specter.asn` | `asn` | no | int |
+| `specter.blocked` | `blocked` | no | bool |
+
+Without `specter.host`, `specter.status`, `specter.method` or `specter.path`, Specter uses the OpenTelemetry
+semantic conventions `server.address`, `http.response.status_code`, `http.request.method` and `url.path`, so HTTP
+server logs that carry those need less mapping.
+
+- Each attribute may be on the log record or on its resource. The record's wins, so put values every record
+  shares, such as `specter.host` or a fixed location, on the resource.
+- Any `specter.*` attribute, on the record or the resource, wins over a semantic convention.
+- A value that does not parse counts as missing, and an empty string too. An int may be an `intValue` (string or
+  number), a whole `doubleValue` or a decimal `stringValue`. A coordinate may be a `doubleValue` or an `intValue`;
+  `"NaN"` and other values out of range keep the record but leave it undrawn.
+- `ts` is the record's `timeUnixNano`, or its `observedTimeUnixNano` when that is missing or 0. A record with
+  neither is rejected.
+- Everything else, the body, other attributes, trace ids and severity, is skipped. It is never stored or logged.
+
+### OTLP responses
+
+Every response is `Content-Type: application/json`. Errors carry a JSON `google.rpc.Status` with only its
+`message`.
+
+| Status | Body | Meaning |
+| --- | --- | --- |
+| 200 | `{}` | Accepted, also for an empty request and for records that match no API rule. |
+| 200 | `{"partialSuccess":{"rejectedLogRecords":"2","errorMessage":"..."}}` | Some records were rejected: a required attribute missing or unparsable, a status outside 100 to 699, or no time. The rest were accepted. The collector logs it and does not resend. |
+| 400 | `{"message":"no parsable records"}` | Every record was rejected. |
+| 400 | `{"message":"bad body"}` | Not JSON, not shaped like an `ExportLogsServiceRequest`, or broken gzip. |
+| 401 | `{"message":"unauthorized"}` | The bearer token is missing or does not match `SPECTER_INGEST_TOKEN`. |
+| 413 | `{"message":"too large"}` | Over 8 MiB decompressed, or 20 MiB as sent. See [Batch size](#batch-size). |
+| 415 | `{"message":"OTLP/HTTP JSON only: set the exporter's encoding to json"}` | `Content-Type` is not `application/json`. |
+| 415 | `{"message":"use gzip or no compression"}` | `Content-Encoding` is something else, such as `zstd`. |
+| 503 | `{"message":"busy"}` | Two batches are already being processed. With `Retry-After: 1`; the collector retries. |
+
+Rejected records are logged as `unparsable ingest lines` with `format` `otlp`. A request that is valid JSON but
+breaks partway, for example a `logRecords` that is not an array, keeps the records before the break like any
+[cut-short batch](#responses).
+
+### Batch size
+
+The 8 MiB limit counts the whole decompressed request, including bodies and every attribute, not only the ones
+Specter reads. In the collector, clear the body and keep only Specter's attributes: requests get smaller, and
+nothing private leaves the collector. With only those attributes a record takes about 650 bytes of JSON, so
+batches of 2,000 records stay well under the limit. Cap batches by count with the batch processor's
+`send_batch_max_size`.
+
+### Collector config
+
+A pipeline that receives OTLP logs whose records already carry Specter's attributes (or the semantic conventions
+above), keeps only those, and sends them to Specter:
+
+```yaml
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  # Keep only what Specter reads: smaller requests, and nothing private leaves the collector.
+  transform/specter:
+    error_mode: ignore
+    log_statements:
+      - context: log
+        statements:
+          - set(log.body, "")
+          - keep_matching_keys(log.attributes, "^(specter\\..+|geo\\.location\\.(lat|lon)|server\\.address|http\\.request\\.method|url\\.path|http\\.response\\.status_code)$")
+      - context: resource
+        statements:
+          - keep_matching_keys(resource.attributes, "^(specter\\..+|geo\\.location\\.(lat|lon)|server\\.address|http\\.request\\.method|url\\.path|http\\.response\\.status_code)$")
+  batch/specter:
+    timeout: 2s
+    send_batch_size: 2000
+    send_batch_max_size: 2000
+
+exporters:
+  otlp_http/specter:
+    logs_endpoint: https://specter.example.com/ingest?format=otlp
+    encoding: json
+    compression: gzip
+    headers:
+      Authorization: "Bearer ${env:SPECTER_INGEST_TOKEN}"
+
+service:
+  pipelines:
+    logs/specter:
+      receivers: [otlp]
+      processors: [transform/specter, batch/specter]
+      exporters: [otlp_http/specter]
+```
+
+- Use `logs_endpoint`, not `endpoint`. `endpoint` appends `/v1/logs` to the URL, which turns the query into
+  `format=otlp/v1/logs` and gets 400 `unknown format`.
+- Set `SPECTER_INGEST_TOKEN` in the collector's environment to the same token as the server.
+- Collectors before 0.144.0 call the exporter `otlphttp`; use that name there.
+- This config passed `otelcol-contrib validate` with otelcol-contrib 0.166.0. To map your own logs onto the
+  attributes, add a `transform` processor before `transform/specter`, with statements such as
+  `set(log.attributes["specter.status"], Int(log.attributes["status"]))`.
+
+### Non-HTTP protocols (for example SIP)
+
+Specter draws any request and response protocol whose result is a 3-digit status. For SIP from a SIP proxy:
+
+- `specter.status` is the final response code, such as 200, 486 or 603. A 6xx counts as 4xx
+  ([outcomes](#outcomes)).
+- When your proxy itself fails and no callee answers, send a 5xx `specter.status` (such as 503) with
+  `specter.origin_status` `0`; that counts as an edge error. Other codes with `origin_status` `0` are counted by
+  their class.
+- `specter.method` is the request method, such as `INVITE`, and `specter.path` can name a route of your own,
+  such as `/inbound`.
+- `ts` is when you record the result: for SIP, the final response or the end of the call.
+- The location is the signalling peer's, from GeoIP or a fixed site, not the caller's.
+- Never send Call-IDs, SIP URIs, phone numbers or SDP. Keep them out of the attributes Specter reads, and drop
+  them in the collector.
 
 ## Other CDNs and load balancers
 

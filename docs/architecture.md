@@ -8,18 +8,18 @@ collector) are optional.
 ## Components
 
 ```
- Cloudflare Logpush ---.
- Vector (generic) -----+--> POST /ingest --> decode --> route to API --+--> summary store --> GET /api/summary
-                                                                     |
- Cloudflare Instant Logs --> live collector (1/s) -------------------+--> hub --> GET /ws --> browsers
-                                                                         (replay buffer)
+ Cloudflare Logpush ----------.
+ Vector (generic) ------------+--> POST /ingest --> decode --> route to API --+--> summary store --> GET /api/summary
+ OTel Collector (OTLP JSON) --'                                               |
+ Cloudflare Instant Logs --> live collector (1/s) ----------------------------+--> hub --> GET /ws --> browsers
+                                                                                  (replay buffer)
 ```
 
 | Package | Role |
 | --- | --- |
 | `cmd/specter` | Reads env and config, wires everything, handles shutdown. |
 | `internal/config` | Loads and validates `config.json`; maps host and path to an API. |
-| `internal/ingest` | Streams NDJSON batches (Logpush or generic), gzip or plain. |
+| `internal/ingest` | Decodes ingest batches, gzip or plain: NDJSON (Logpush or generic) streamed line by line, and OTLP/HTTP JSON logs one value at a time. |
 | `internal/event` | Record model, outcome rules, path normalization, arc sampling. |
 | `internal/instantlogs` | Opens and keeps a Cloudflare Instant Logs session. |
 | `internal/summary` | Per-minute counts for the last 30 minutes; answers `/api/summary`. |
@@ -31,6 +31,7 @@ collector) are optional.
 ## Data path
 
 1. A batch arrives on `/ingest`. It is decompressed and parsed line by line, never held whole in memory.
+   OTLP bodies are one JSON document, held whole while they are decoded.
 2. Each record is assigned an API by the first matching `apis` rule. Unmatched records are dropped.
 3. Every matched record is counted in the summary store (by minute, API, client location, edge location, network,
    status and normalized endpoint).
@@ -44,7 +45,7 @@ With Instant Logs, records are collected for one second at a time and published 
 Each record counts as many requests as its Cloudflare `sampleInterval` says; values over 1,000,000 are treated
 as garbage and clamped.
 While Instant Logs is fresh, Logpush batches only feed the summary, so arcs are not drawn twice.
-Generic batches (`?format=generic`) always draw their arcs.
+Generic and OTLP batches (`?format=generic`, `?format=otlp`) always draw their arcs.
 
 ## Memory bounds
 
@@ -53,6 +54,7 @@ Everything is capped, so memory does not grow with traffic:
 | What | Bound |
 | --- | --- |
 | Ingest body | 20 MiB compressed, 64 MiB decompressed (streamed), 1 MiB per line, 2 batches at a time, 30 seconds to upload |
+| OTLP body | 8 MiB decompressed, held whole and decoded one value at a time, so tiny or empty records and attributes cost no more than large ones. Decoding the worst 8 MiB bodies allocates at most 46 MB in total (measured with Go 1.27; a test fails above 64 MiB), so two at once and the summary's worst case fit in the chart's 512Mi. |
 | Summary | 30 minutes, at most 300,000 routes across the window and 25,000 in any one minute, plus one location-less fallback route per API per minute. Records past a cap are counted under that fallback: totals stay exact, but they lose location, edge and network detail, so they drop out of cities, hot routes and filters until older minutes expire. 8 status codes per route-minute (the rest count as `other`). Worst case about 100 MB of heap. |
 | Endpoints | 50 per route-minute (the rest count as `other`), 5,000 per minute in total |
 | Replay buffer | 1 minute, at most 128 batches |
@@ -65,6 +67,8 @@ Everything is capped, so memory does not grow with traffic:
 
 - No client IPs. Logpush is asked for 12 fields, none of them an IP, user agent, header or query string.
   The generic format has no IP field. Locations are rounded to 0.1 degree.
+- From OTLP logs, Specter reads only the attributes listed in [sources.md](sources.md#attributes). Log bodies
+  and all other attributes are skipped while decoding, never stored or logged.
 - Paths are normalized on arrival. The query and fragment are dropped. A path segment becomes `:id` when it is
   any of these:
   - all digits

@@ -1,4 +1,4 @@
-// Package ingest streams NDJSON batches: Cloudflare Logpush or the generic format.
+// Package ingest decodes ingest batches: Cloudflare Logpush or generic NDJSON, streamed, and OTLP/HTTP JSON logs.
 package ingest
 
 import (
@@ -30,24 +30,31 @@ var (
 	errStatus  = errors.New("status is not a 3-digit status code")
 )
 
+// generic is one record in the source-neutral format. OTLP log attributes fill the same fields.
+type generic struct {
+	TS           event.Nanos `json:"ts"`
+	Host         string      `json:"host"`
+	Path         string      `json:"path"`
+	Method       string      `json:"method"`
+	Status       *int        `json:"status"`
+	OriginStatus *int        `json:"origin_status"`
+	Lat          *float64    `json:"lat"`
+	Lon          *float64    `json:"lon"`
+	Colo         string      `json:"colo"`
+	ASN          int64       `json:"asn"`
+	Blocked      bool        `json:"blocked"`
+}
+
 // Generic decodes the source-neutral format: ts, host, status, lat and lon are required.
 func Generic(line []byte) (event.Record, error) {
-	var g struct {
-		TS           event.Nanos `json:"ts"`
-		Host         string      `json:"host"`
-		Path         string      `json:"path"`
-		Method       string      `json:"method"`
-		Status       *int        `json:"status"`
-		OriginStatus *int        `json:"origin_status"`
-		Lat          *float64    `json:"lat"`
-		Lon          *float64    `json:"lon"`
-		Colo         string      `json:"colo"`
-		ASN          int64       `json:"asn"`
-		Blocked      bool        `json:"blocked"`
-	}
+	var g generic
 	if err := json.Unmarshal(line, &g); err != nil {
 		return event.Record{}, err
 	}
+	return g.record()
+}
+
+func (g generic) record() (event.Record, error) {
 	if g.TS == 0 || g.Host == "" || g.Status == nil || g.Lat == nil || g.Lon == nil {
 		return event.Record{}, errMissing
 	}
@@ -69,19 +76,27 @@ func Generic(line []byte) (event.Record, error) {
 	return r, nil
 }
 
-// Records gunzips when the body starts with gzip magic bytes (whatever the
-// headers say), then calls fn per record dec accepts. limit caps decoded bytes.
-func Records(body io.Reader, limit int64, dec Decoder, fn func(event.Record)) (bad int, err error) {
+// open gunzips when the body starts with gzip magic bytes, whatever the headers say.
+func open(body io.Reader) (io.Reader, func(), error) {
 	br := bufio.NewReader(body)
-	var src io.Reader = br
 	if magic, _ := br.Peek(2); len(magic) == 2 && magic[0] == 0x1f && magic[1] == 0x8b {
 		zr, err := gzip.NewReader(br)
 		if err != nil {
-			return 0, err
+			return nil, nil, err
 		}
-		defer zr.Close()
-		src = zr
+		return zr, func() { zr.Close() }, nil
 	}
+	return br, func() {}, nil
+}
+
+// Records gunzips when the body starts with gzip magic bytes (whatever the
+// headers say), then calls fn per record dec accepts. limit caps decoded bytes.
+func Records(body io.Reader, limit int64, dec Decoder, fn func(event.Record)) (bad int, err error) {
+	src, done, err := open(body)
+	if err != nil {
+		return 0, err
+	}
+	defer done()
 	lr := &io.LimitedReader{R: src, N: limit + 1}
 	sc := bufio.NewScanner(lr)
 	sc.Buffer(make([]byte, 64*1024), 1<<20)

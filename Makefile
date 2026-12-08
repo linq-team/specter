@@ -25,6 +25,7 @@ check: lint test vuln helm ## Everything CI runs except e2e and the image build
 
 test: ## Go tests with the race detector, generator self-tests
 	go test -race ./...
+	go test -run TestOTLPMemoryAtTheCap ./internal/server/ # allocation bound, skipped under -race
 	for s in gen-asnames gen-colos gen-basemap gen-badges check-pins; do python3 "scripts/$$s.py" --selftest; done
 
 lint: ## gofmt, go vet, golangci-lint (when .golangci.yml exists), actionlint

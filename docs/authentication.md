@@ -109,7 +109,8 @@ No login page is needed because only your network can reach it.
 - With `tailscale serve` in front of Specter, Tailscale adds the user's login in `Tailscale-User-Login`. Use it as `identityHeader`.
 - Logpush needs a public URL. Cloudflare must reach `/ingest` from the internet. Either expose only `/ingest`
   publicly (with `SPECTER_INGEST_TOKEN`) and keep the map private, or use a source that runs inside your network,
-  such as Vector posting the [generic format](sources.md).
+  such as Vector posting the [generic format](sources.md) or an OpenTelemetry Collector posting
+  [OTLP logs](sources.md#opentelemetry-otlphttp-logs).
 
 ## Option 4: Ingress basic auth
 

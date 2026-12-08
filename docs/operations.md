@@ -9,7 +9,7 @@ restart clears the last 30 minutes of counters and the one-minute replay buffer.
 | Path | Purpose |
 | --- | --- |
 | `GET /healthz` | Returns `ok` with 200 while the process serves. Used by the chart's readiness and liveness probes. |
-| `POST /ingest` | Log batches. See [sources.md](sources.md). |
+| `POST /ingest` | Log batches: Cloudflare Logpush, `?format=generic` or `?format=otlp` (OpenTelemetry logs). See [sources.md](sources.md). |
 | `GET /config.json` | Public part of the config, for the page. |
 | `GET /api/summary` | Counters, hot routes and cards. Query: `minutes` (1 to 30, default 15), `api`, `colo`, `asn`, `lat` with `lon`. The page's default query (no filter, 15 minutes) is cached and never waits. Other queries, such as an open card, take turns; one that waits more than 5 seconds gets 503 `busy`. An unknown `api` or a malformed value returns 400, for example `bad minutes`. |
 | `GET /ws` | Websocket that streams arcs to the page. |
@@ -41,7 +41,7 @@ stable enough to grep and alert on. Startup messages come first, in order.
 | `instant logs session open` | INFO | Instant Logs is streaming. |
 | `instant logs session ended, reopening` | INFO | Normal hourly session end. |
 | `instant logs unavailable, Logpush draws the map` | WARN | Session could not be opened or broke early. `err` says why; `retry` is the backoff. |
-| `unparsable ingest lines` | WARN | Lines in a batch failed to parse. `count` and `format` given. |
+| `unparsable ingest lines` | WARN | Lines in a batch, or OTLP log records, failed to parse. `count` and `format` given. |
 | `ingest batch cut short, kept the records before the error` | WARN | A batch broke partway, for example a cut-off upload, the 30 second upload limit or the size limit (`err`). The `records` before the break are counted and drawn, the rest of the batch is lost, and the sender gets 204, so it does not resend. Counted in `specter.ingest.truncated`. |
 | `dropped slow viewers` | WARN | `count` viewers could not keep up and were disconnected. They reconnect. |
 | `metrics push failing` / `metrics push recovered` | WARN / INFO | Logged once per collector outage and once on recovery. |
@@ -85,7 +85,7 @@ Every 30 seconds Specter pushes OTLP JSON with `service.name=specter` and `servi
 | `specter.viewers.dropped` | cumulative counter | Viewers disconnected for reading too slowly |
 | `specter.viewers` | gauge | Connected viewers |
 | `specter.live.fresh` | gauge | 1 while Instant Logs is drawing the arcs, 0 when Logpush is |
-| `specter.logpush.lag` | gauge (ms) | Age of the newest record in the last Logpush batch. Generic batches do not set it |
+| `specter.logpush.lag` | gauge (ms) | Age of the newest record in the last Logpush batch. Generic and OTLP batches do not set it |
 
 In Prometheus-compatible stores these usually appear as `specter_ingest_batches` and `specter_ingest_records`,
 possibly with a `_total` suffix, depending on your collector. Counters restart from zero with the process.
@@ -167,11 +167,13 @@ To deploy each release automatically from another repo, see [Releases](../CONTRI
 | Page says "live, no traffic in the last minute" | Is anything reaching `/ingest`? `specter.ingest.batches` flat? For Logpush: the job's `enabled`, `last_complete`, `last_error` (see [cloudflare.md](cloudflare.md#option-c-dashboard)). | Fix the route to `/ingest` (DNS, tunnel, proxy rule). Re-enable a job Cloudflare disabled after fixing the cause. |
 | Sender gets 200 `ok` instead of 204, nothing drawn | Do request hosts (and paths, for `pathPrefixes` rules) match `apis`? Lines with no matching rule are ignored and not counted. | Add the hosts to `apis`, or a `"*"` rule. |
 | Arcs drawn but no edge location hop | `colo` codes not in `web/colos.json` | Map edge location names to the airport codes in `web/colos.json`. See [sources.md](sources.md#edge-location-codes). |
-| `unparsable ingest lines` in logs | `format` in the log line. For Logpush: field list and `unixnano` timestamps. For generic: required fields, timestamp form. | Fix the producer. A batch where nothing parses returns 400, which Logpush reports as a delivery error. |
+| `unparsable ingest lines` in logs | `format` in the log line. For Logpush: field list and `unixnano` timestamps. For generic: required fields, timestamp form. For OTLP: the [attributes](sources.md#attributes) and a time on each record. | Fix the producer. A batch where nothing parses returns 400, which Logpush reports as a delivery error. |
 | 401 on `/ingest` | Does the sender send `Authorization: Bearer <same token>`? For Logpush: `header_Authorization=Bearer%20<token>` in the destination, with the space encoded. Did Specter restart after its token changed? | Set the same token on both sides. See [the ingest token](authentication.md#the-ingest-token). |
 | Login page or 403 on `/ingest` | An auth proxy in front is catching `/ingest`. | Add a bypass or skip rule for `/ingest`. See [authentication.md](authentication.md). |
 | 503 `busy` on `/ingest` | Many senders posting at once. | Senders should retry. Batch more lines into each request so each sender posts less often. |
-| 413 on `/ingest` | The body or one line went over the [size limits](architecture.md#memory-bounds) before any record was counted. | Send smaller batches. |
+| 413 on `/ingest` | The body or one line went over the [size limits](architecture.md#memory-bounds) before any record was counted. OTLP requests have their own 8 MiB limit. | Send smaller batches. For a collector, see [batch size](sources.md#batch-size). |
+| 415 on `/ingest?format=otlp` | The message says which: the exporter sends protobuf, or compresses with something other than gzip. | Set `encoding: json` and `compression: gzip` (or `none`) on the exporter. See [the collector config](sources.md#collector-config). |
+| OTLP sender gets 200 `{}`, nothing drawn | Do the records' `specter.host` values (and paths, for `pathPrefixes` rules) match `apis`? Records with no matching rule are ignored and not counted. | Add the hosts to `apis`, or a `"*"` rule. |
 | Counts lower than the sender sent, no 4xx, and `specter.ingest.truncated` rising | `ingest batch cut short` in the logs. A batch broke after some records were counted, and `err` says why. The sender got 204, so it did not resend the rest ([responses](sources.md#responses)). | Send smaller batches, or fix the link so each upload finishes within 30 seconds. |
 | Map runs minutes behind | Status line shows "live, data ~Ns behind". With Logpush only, some delay is [normal](cloudflare.md#why-the-map-lags-with-logpush-only). | Add [Instant Logs](cloudflare.md#instant-logs) (Business or Enterprise). If Instant Logs is configured, check the logs for `instant logs unavailable`. It falls back to Logpush and retries on its own. |
 | Tunnel hostname does not load | `kubectl -n specter logs deploy/specter-cloudflared` and the tunnel's status in Zero Trust > Networks > Tunnels. | Check the tunnel token, and the public hostname's service URL in [cloudflare.md](cloudflare.md#cloudflare-tunnel). |
