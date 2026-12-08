@@ -154,6 +154,10 @@ The workflow then sends a `repository_dispatch` of type `specter-release` with
 `client_payload: {image_tag, chart_version, ref}`, where `image_tag` is `X.Y.Z` for releases and
 `sha-<12 chars>` for `main`. Merging a release PR publishes and dispatches once, from the release tag.
 
+The README's Scorecard and release badges are SVG files on the `badges` branch, which
+[.github/workflows/badges.yml](.github/workflows/badges.yml) rewrites daily and after each release with
+`scripts/gen-badges.py`, so keep that branch. They do not depend on a badge service answering in time.
+
 ## License
 
 By contributing, you agree that your contributions are licensed under the [MIT License](LICENSE).

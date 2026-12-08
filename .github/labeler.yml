@@ -22,4 +22,4 @@ area/docs:
       - any-glob-to-any-file: [docs/**, '*.md']
 area/ci:
   - changed-files:
-      - any-glob-to-any-file: [.github/**, Makefile, scripts/*.sh, scripts/check-pins.py]
+      - any-glob-to-any-file: [.github/**, Makefile, scripts/*.sh, scripts/check-pins.py, scripts/gen-badges.py]
