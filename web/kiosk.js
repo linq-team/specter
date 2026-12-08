@@ -1,5 +1,5 @@
 // @ts-check
-// Wall-display mode: /?kiosk=1#US. ?cycle=seconds between views (0 stops), ?clock=24 for a 24h clock.
+// Wall-display mode: /?kiosk=1#US stays on its view. ?cycle=seconds rotates through the views, ?clock=24 for a 24h clock.
 import { $, MINUTES, paint, setText } from "/util.js";
 
 const q = new URLSearchParams(location.search);
@@ -29,7 +29,7 @@ export function initKiosk(showView, views, view) {
   tick();
   setInterval(tick, 1000);
 
-  const secs = q.has("cycle") ? Number(q.get("cycle")) : 60;
+  const secs = Number(q.get("cycle")); // absent, 0 or not a number: stay put
   if (secs > 0) {
     let i = Math.max(0, views.indexOf(view));
     setInterval(() => {
