@@ -58,6 +58,7 @@ remote backend.
 
 ## Rotating secrets
 
-- Bearer token: change Specter's `SPECTER_INGEST_TOKEN` and `TF_VAR_ingest_token` together, then `terraform apply`.
-  Batches in between get 401.
+- Bearer token: set Specter's `SPECTER_INGEST_TOKEN` to `<old>,<new>` and restart Specter, set `TF_VAR_ingest_token`
+  to the new token and `terraform apply`, then remove the old token from Specter and restart it again. No batch
+  gets 401 ([rotation](../../../docs/authentication.md#the-ingest-token)).
 - Service token (default lifetime one year): `terraform apply -replace='cloudflare_zero_trust_access_service_token.ingest[0]'`.

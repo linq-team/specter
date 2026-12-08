@@ -193,7 +193,7 @@ header each common proxy adds.
 | --- | --- | --- |
 | `SPECTER_CONFIG` | `/etc/specter/config.json` | Path of the config file. When set explicitly, the file must exist. |
 | `SPECTER_ADDR` | `:8080` | Listen address. |
-| `SPECTER_INGEST_TOKEN` | unset | `POST /ingest` requires `Authorization: Bearer <token>`, otherwise it returns 401. Required unless `SPECTER_ALLOW_OPEN_INGEST=1`: see [the ingest token](authentication.md#the-ingest-token). |
+| `SPECTER_INGEST_TOKEN` | unset | `POST /ingest` requires `Authorization: Bearer <token>`, otherwise it returns 401. Holds one token, or several separated by commas, any of which is accepted: for rotation, or one token per sender. Spaces around each token are trimmed and empty entries ignored, so a token cannot contain a comma. Required unless `SPECTER_ALLOW_OPEN_INGEST=1`: see [the ingest token](authentication.md#the-ingest-token). |
 | `SPECTER_ALLOW_OPEN_INGEST` | unset | `1` starts Specter without an ingest token, so anyone who can reach `/ingest` can draw on the map. For local trials only. |
 | `CLOUDFLARE_INSTANT_LOGS_TOKEN` | unset | Cloudflare API token with Zone > Logs > Read. Instant Logs runs only when this and `CLOUDFLARE_ZONE_ID` are both set; setting only one logs a warning. |
 | `CLOUDFLARE_ZONE_ID` | unset | Zone to stream Instant Logs from. |

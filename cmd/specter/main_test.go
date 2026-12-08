@@ -57,6 +57,8 @@ func TestRunStartupPolicy(t *testing.T) {
 		"open ingest needs 1":      {map[string]string{"SPECTER_ALLOW_OPEN_INGEST": "true"}, "SPECTER_INGEST_TOKEN is unset"},
 		"open ingest":              {map[string]string{"SPECTER_ALLOW_OPEN_INGEST": "1"}, ""},
 		"token":                    {map[string]string{"SPECTER_INGEST_TOKEN": "t"}, ""},
+		"two tokens":               {map[string]string{"SPECTER_INGEST_TOKEN": "t1, t2"}, ""},
+		"only commas and spaces":   {map[string]string{"SPECTER_INGEST_TOKEN": " , ,", "SPECTER_ALLOW_OPEN_INGEST": "1"}, "SPECTER_INGEST_TOKEN holds no token"},
 		"config set but missing":   {map[string]string{"SPECTER_INGEST_TOKEN": "t", "SPECTER_CONFIG": "/nonexistent/config.json"}, "SPECTER_CONFIG is set but unreadable"},
 		"invalid config":           {map[string]string{"SPECTER_INGEST_TOKEN": "t", "SPECTER_CONFIG": bad}, "apis"},
 		"half of instant logs":     {map[string]string{"SPECTER_INGEST_TOKEN": "t", "CLOUDFLARE_ZONE_ID": "z"}, ""},

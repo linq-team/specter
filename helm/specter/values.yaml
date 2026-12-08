@@ -37,7 +37,8 @@ config:
 
 # Required unless allowOpenIngest is true. Name of a Secret you create (kubectl, External Secrets
 # Operator, ...) with these keys, read only at start:
-#   SPECTER_INGEST_TOKEN            POST /ingest then needs "Authorization: Bearer <token>"
+#   SPECTER_INGEST_TOKEN            POST /ingest then needs "Authorization: Bearer <token>"; several
+#                                   tokens separated by commas are each accepted (rotation, per sender)
 #   CLOUDFLARE_INSTANT_LOGS_TOKEN   only with instantLogs.zoneId: API token with Logs Read on that zone
 existingSecret: ""
 

@@ -125,7 +125,7 @@ go run ./scripts/send-sample http://localhost:8080/ingest 500
 | 400 `unknown format` | `format` is not empty, `generic` or `otlp`. |
 | 400 `no parsable records` | No line matched an API rule and at least one line failed to parse. Usually a format problem. |
 | 400 `bad body` | The body could not be read, for example broken gzip, before any record was counted. |
-| 401 `unauthorized` | The bearer token is missing or does not match `SPECTER_INGEST_TOKEN`. |
+| 401 `unauthorized` | The bearer token is missing or matches no token in `SPECTER_INGEST_TOKEN`. |
 | 413 `too large` | Over the [ingest size limits](architecture.md#memory-bounds) for the body or one line, before any record was counted. Send smaller batches. |
 | 503 `busy` | Two batches are already being processed. Retry shortly; the response says `Retry-After: 1`. |
 
@@ -192,7 +192,7 @@ Every response is `Content-Type: application/json`. Errors carry a JSON `google.
 | 200 | `{"partialSuccess":{"rejectedLogRecords":"2","errorMessage":"..."}}` | Some records were rejected: a required attribute missing or unparsable, a status outside 100 to 699, or no time. The rest were accepted. The collector logs it and does not resend. |
 | 400 | `{"message":"no parsable records"}` | Every record was rejected. |
 | 400 | `{"message":"bad body"}` | Not JSON, not shaped like an `ExportLogsServiceRequest`, or broken gzip. |
-| 401 | `{"message":"unauthorized"}` | The bearer token is missing or does not match `SPECTER_INGEST_TOKEN`. |
+| 401 | `{"message":"unauthorized"}` | The bearer token is missing or matches no token in `SPECTER_INGEST_TOKEN`. |
 | 413 | `{"message":"too large"}` | Over 8 MiB decompressed, or 20 MiB as sent. See [Batch size](#batch-size). |
 | 415 | `{"message":"OTLP/HTTP JSON only: set the exporter's encoding to json"}` | `Content-Type` is not `application/json`. |
 | 415 | `{"message":"use gzip or no compression"}` | `Content-Encoding` is something else, such as `zstd`. |
@@ -257,7 +257,8 @@ service:
 
 - Use `logs_endpoint`, not `endpoint`. `endpoint` appends `/v1/logs` to the URL, which turns the query into
   `format=otlp/v1/logs` and gets 400 `unknown format`.
-- Set `SPECTER_INGEST_TOKEN` in the collector's environment to the same token as the server.
+- Set `SPECTER_INGEST_TOKEN` in the collector's environment to one of the server's tokens. The server can hold
+  one per sender, separated by commas ([the ingest token](authentication.md#the-ingest-token)).
 - Collectors before 0.144.0 call the exporter `otlphttp`; use that name there.
 - This config passed `otelcol-contrib validate` with otelcol-contrib 0.166.0. To map your own logs onto the
   attributes, add a `transform` processor before `transform/specter`, with statements such as

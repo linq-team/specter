@@ -53,6 +53,7 @@ Common `err` values on `exiting`:
 | `err` starts with | Fix |
 | --- | --- |
 | `SPECTER_INGEST_TOKEN is unset` | Set an [ingest token](authentication.md#the-ingest-token). |
+| `SPECTER_INGEST_TOKEN holds no token` | The value holds only commas and spaces. Set one token, or several separated by commas. |
 | `SPECTER_CONFIG is set but unreadable` | Check the file path and the volume mount. |
 | `config <path>: ...` | The config is invalid; the rest of the message names the field. See [configuration.md](configuration.md#where-the-config-file-comes-from). |
 | `listen tcp ...` | `SPECTER_ADDR` is invalid or the port is in use. |
@@ -168,7 +169,7 @@ To deploy each release automatically from another repo, see [Releases](../CONTRI
 | Sender gets 200 `ok` instead of 204, nothing drawn | Do request hosts (and paths, for `pathPrefixes` rules) match `apis`? Lines with no matching rule are ignored and not counted. | Add the hosts to `apis`, or a `"*"` rule. |
 | Arcs drawn but no edge location hop | `colo` codes not in `web/colos.json` | Map edge location names to the airport codes in `web/colos.json`. See [sources.md](sources.md#edge-location-codes). |
 | `unparsable ingest lines` in logs | `format` in the log line. For Logpush: field list and `unixnano` timestamps. For generic: required fields, timestamp form. For OTLP: the [attributes](sources.md#attributes) and a time on each record. | Fix the producer. A batch where nothing parses returns 400, which Logpush reports as a delivery error. |
-| 401 on `/ingest` | Does the sender send `Authorization: Bearer <same token>`? For Logpush: `header_Authorization=Bearer%20<token>` in the destination, with the space encoded. Did Specter restart after its token changed? | Set the same token on both sides. See [the ingest token](authentication.md#the-ingest-token). |
+| 401 on `/ingest` | Does the sender send `Authorization: Bearer <same token>`? For Logpush: `header_Authorization=Bearer%20<token>` in the destination, with the space encoded. Did Specter restart after its tokens changed? During a rotation, was the old token removed before every sender switched? | Set the sender's token in `SPECTER_INGEST_TOKEN` (one of its comma separated tokens) and restart Specter. See [rotation](authentication.md#the-ingest-token). |
 | Login page or 403 on `/ingest` | An auth proxy in front is catching `/ingest`. | Add a bypass or skip rule for `/ingest`. See [authentication.md](authentication.md). |
 | 503 `busy` on `/ingest` | Many senders posting at once. | Senders should retry. Batch more lines into each request so each sender posts less often. |
 | 413 on `/ingest` | The body or one line went over the [size limits](architecture.md#memory-bounds) before any record was counted. OTLP requests have their own 8 MiB limit. | Send smaller batches. For a collector, see [batch size](sources.md#batch-size). |

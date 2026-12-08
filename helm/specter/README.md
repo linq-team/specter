@@ -11,7 +11,8 @@ the install notes print the exact names.
 ## Install
 
 Every setup starts with the namespace and a Secret holding the ingest token. The chart requires it
-(`existingSecret`); [docs/authentication.md](../../docs/authentication.md#the-ingest-token) covers rotation.
+(`existingSecret`). The key can hold several tokens separated by commas, one per sender;
+[docs/authentication.md](../../docs/authentication.md#the-ingest-token) covers that and rotation.
 
 ```sh
 kubectl create namespace specter

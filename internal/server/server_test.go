@@ -488,29 +488,55 @@ func TestStaticGzip(t *testing.T) {
 	}
 }
 
+// SPECTER_INGEST_TOKEN holds one token or several separated by commas (rotation, one per sender).
 func TestIngestToken(t *testing.T) {
 	t.Parallel()
-	srv := httptest.NewServer(Handler(Options{
-		Hub: hub.New(1, 1, time.Hour, hub.Identity("", false)), Static: fstest.MapFS{}, Counters: &metrics.Counters{},
-		Summary: summary.New(10, 10), Config: testCfg, IngestToken: "s3cret",
-	}))
-	defer srv.Close()
-	for auth, want := range map[string]int{
-		"": 401, "Bearer wrong": 401, "Bearer s3cret2": 401, "Basic s3cret": 401, "s3cret": 401,
-		"Bearer s3cret": 204, "bearer s3cret": 204,
+	for name, c := range map[string]struct {
+		tokens string
+		auth   map[string]int // Authorization header -> status
+	}{
+		"one token": {"s3cret", map[string]int{
+			"": 401, "Bearer wrong": 401, "Bearer s3cret2": 401, "Basic s3cret": 401, "s3cret": 401, "Bearer": 401,
+			"Bearer s3cret": 204, "bearer s3cret": 204, "Bearer  s3cret": 204,
+		}},
+		"two tokens": {"old-token,new-token", map[string]int{
+			"Bearer old-token": 204, "Bearer new-token": 204,
+			"Bearer old-token,new-token": 401, "Bearer wrong": 401, "": 401,
+		}},
+		"spaces around each": {" old-token ,\tnew-token ", map[string]int{
+			"Bearer old-token": 204, "Bearer new-token": 204, "Bearer wrong": 401,
+		}},
+		"empty entries ignored": {",old-token,, ,new-token,", map[string]int{
+			"Bearer old-token": 204, "Bearer new-token": 204, "Bearer": 401, "Bearer ,": 401, "Bearer wrong": 401,
+		}},
+		"prefix of another": {"abcdef,abc", map[string]int{
+			"Bearer abc": 204, "Bearer abcdef": 204, "Bearer ab": 401, "Bearer abcd": 401, "Bearer abcdefg": 401,
+		}},
+		// main refuses to start with this value; the handler alone still fails closed.
+		"only commas": {" , ,", map[string]int{"": 401, "Bearer": 401, "Bearer ,": 401, "Bearer wrong": 401}},
 	} {
-		req, _ := http.NewRequest("POST", srv.URL+"/ingest", bytes.NewReader(testutil.Gzip(line(""))))
-		if auth != "" {
-			req.Header.Set("Authorization", auth)
-		}
-		res, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		res.Body.Close()
-		if res.StatusCode != want {
-			t.Errorf("%q: %d, want %d", auth, res.StatusCode, want)
-		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(Handler(Options{
+				Hub: hub.New(1, 1, time.Hour, hub.Identity("", false)), Static: fstest.MapFS{}, Counters: &metrics.Counters{},
+				Summary: summary.New(10, 10), Config: testCfg, IngestToken: c.tokens,
+			}))
+			defer srv.Close()
+			for auth, want := range c.auth {
+				req, _ := http.NewRequest("POST", srv.URL+"/ingest", bytes.NewReader(testutil.Gzip(line(""))))
+				if auth != "" {
+					req.Header.Set("Authorization", auth)
+				}
+				res, err := http.DefaultClient.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				res.Body.Close()
+				if res.StatusCode != want {
+					t.Errorf("%q: %d, want %d", auth, res.StatusCode, want)
+				}
+			}
+		})
 	}
 }
 
