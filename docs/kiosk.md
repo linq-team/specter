@@ -7,14 +7,20 @@ anyone typing a password. Open the map in kiosk mode:
 https://specter.example.com/?kiosk=1#US
 ```
 
-The **TV view** link at the top of the panel opens this URL in a new tab, starting on the view you have open.
+The **TV view** link at the top of the panel opens this URL in a new tab, on the view you have open.
 
 | Parameter | Effect |
 | --- | --- |
 | `?kiosk=1` | Large stats strip, worst hot route, clock, screen wake lock, cursor hides when idle |
-| `#<view>` | Start in a view from `views` in the config, for example `#US` |
-| `?cycle=<seconds>` | Seconds between view changes, default 60; `0` stops cycling |
+| `#<view>` | The view to show: `World` or a name from `views` in the config, for example `#US`. Without it, World |
+| `?cycle=<seconds>` | Rotate through the views, changing every `<seconds>`. Off by default: the display stays on its `#<view>` |
 | `?clock=24` | 24-hour clock |
+
+Join parameters with `&` and keep the view last, for example a display that rotates every minute with a 24-hour clock:
+
+```
+https://specter.example.com/?kiosk=1&cycle=60&clock=24#US
+```
 
 Check that the display's browser is new enough for the page: see [browser support](../README.md#browser-support).
 

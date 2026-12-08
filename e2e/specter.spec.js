@@ -139,6 +139,20 @@ test("kiosk mode hides the panel and shows the wall strip", async ({ page, snap 
   await snap("kiosk");
 });
 
+test("a kiosk stays on its view unless ?cycle asks it to rotate", async ({ page }) => {
+  const showing = (view) => page.locator(`#views button[value=${view}]`); // the panel is hidden in kiosk mode
+  await page.clock.install();
+  await page.goto("/?kiosk=1#US");
+  await expect(page.locator("#kiosk-strip")).toBeVisible();
+  await page.clock.fastForward("01:05"); // past the old 60s default
+  await expect(showing("US")).toHaveAttribute("aria-pressed", "true");
+
+  await page.goto("/?kiosk=1&cycle=30#US");
+  await expect(page.locator("#kiosk-strip")).toBeVisible();
+  await page.clock.fastForward("00:31");
+  await expect(showing("World")).toHaveAttribute("aria-pressed", "true");
+});
+
 // The summary refreshes every 20s; a visibilitychange triggers the same refresh without waiting.
 const refreshSummary = async (page, calls = 1) => {
   const done = Promise.all(Array.from({ length: calls }, () => page.waitForResponse((r) => r.url().includes("/api/summary"), { timeout: 10_000 })));
@@ -377,8 +391,7 @@ test.describe("failures and deploys", () => {
   test("a failing /api/summary blanks the counts and says why on the wall", async ({ page }) => {
     await page.route("/api/summary**", (route) => route.fulfill({ status: 500 }));
     await page.clock.install();
-    // cycle=0: a view change in the fast-forward renders a new map, which on a slow CPU outlasts the banner check
-    await page.goto("/?kiosk=1&cycle=0#US");
+    await page.goto("/?kiosk=1#US");
     await expect(page.locator("#hot-note")).toHaveText("Summary unavailable (HTTP 500).");
     sendSample(20);
     await expect(page.locator("#kiosk-when span"), "status loop running").toHaveText(/behind/); // it starts once the map loads
@@ -426,11 +439,11 @@ test.describe("failures and deploys", () => {
     await page.route(/\/world\.json\?v=/, (route) => route.fulfill({ status: 500 }), { times: 1 });
     const worlds = [];
     page.on("response", (r) => /\/world\.json\?v=/.test(r.url()) && worlds.push(r.status()));
-    await page.goto("/?kiosk=1&cycle=0#US"); // cycle=0: a view change would draw the map without its land
+    await page.goto("/?kiosk=1#US");
     // The retry may revalidate the file before it reloads, so a 200 can come twice.
     await expect.poll(() => [worlds[0], worlds.at(-1)], { message: "world refetched", timeout: 30_000 }).toEqual([500, 200]);
     await expect.poll(() => fxPixels(page), { message: "map loaded and drawing" }).toBeGreaterThan(0);
-    expect(page.url()).toMatch(/\/\?kiosk=1&cycle=0#US$/);
+    expect(page.url()).toMatch(/\/\?kiosk=1#US$/);
   });
 
   test("a map that never loads heals with a reload once the tab is shown", async ({ page }) => {
@@ -444,7 +457,7 @@ test.describe("failures and deploys", () => {
     // A background tab never renders, so it must not reload for want of a map until it is shown.
     await page.addInitScript(() => Object.defineProperty(document, "hidden", { get: () => !window.shown }));
     await page.clock.install();
-    await page.goto("/?kiosk=1&cycle=0#US");
+    await page.goto("/?kiosk=1#US");
     await expect(page.locator("#status")).toHaveText(/^live/); // the app has run and set its watchdog
     const navigations = [];
     page.on("request", (r) => r.isNavigationRequest() && navigations.push(r.url()));
@@ -475,7 +488,7 @@ test.describe("failures and deploys", () => {
   test("a kiosk rides out a server outage without reloading onto an error page", async ({ page, server }) => {
     let s = await server.start("specter");
     await page.clock.install();
-    await page.goto(`${server.origin}/?kiosk=1&cycle=0#US`);
+    await page.goto(`${server.origin}/?kiosk=1#US`);
     await expect(page.locator("#status")).toHaveText(/^live/);
     await expect.poll(() => fxPixels(page), { message: "map loaded and drawing" }).toBeGreaterThan(0); // before the basemap fetch could fail
     const navigations = [];
@@ -499,7 +512,7 @@ test.describe("failures and deploys", () => {
   test("a kiosk whose sign-in expired reloads into the login page", async ({ page, server }) => {
     const s = await server.start("specter");
     await page.clock.install();
-    await page.goto(`${server.origin}/?kiosk=1&cycle=0#US`);
+    await page.goto(`${server.origin}/?kiosk=1#US`);
     await expect(page.locator("#status")).toHaveText(/^live/);
     await expect.poll(() => fxPixels(page), { message: "map loaded and drawing" }).toBeGreaterThan(0); // before the basemap fetch could fail
     await s.stop();
@@ -527,7 +540,7 @@ test.describe("failures and deploys", () => {
       const origin = proxy?.origin ?? server.origin;
       // After an untagged answer the page asks again 60 to 90s later: once the tag is up, skip the rest of that
       // wait. The waiters start before the tag is up, so they outlast it.
-      const url = `${origin}/?kiosk=1&cycle=0&clock=24#US`;
+      const url = `${origin}/?kiosk=1&clock=24#US`;
       const old = await server.start("specter-old");
       await page.clock.install();
       const learned = page.waitForResponse((r) => r.request().method() === "HEAD" && !!r.headers().etag, { timeout: 120_000 }); // the page learns its build
