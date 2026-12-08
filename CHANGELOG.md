@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.3.0](https://github.com/linq-team/specter/compare/v0.2.0...v0.3.0) (2026-12-08)
+
+
+### ⚠ BREAKING CHANGES
+
+* **kiosk:** a kiosk (?kiosk=1) no longer rotates through the views every 60 seconds by default. Add &cycle=60 to its URL to keep rotating. While rotating, the previous build rewrote the URL to the view on screen, so a display reloads onto this build on whichever view it was showing: reopen it on the view you want.
+
+### Features
+
+* **kiosk:** stay on the chosen view unless ?cycle is set ([#22](https://github.com/linq-team/specter/issues/22)) ([373d82e](https://github.com/linq-team/specter/commit/373d82e6d38493ea14989772a7bfa7fad85d3160))
+
 ## [0.2.0](https://github.com/linq-team/specter/compare/v0.1.3...v0.2.0) (2026-12-08)
 
 
