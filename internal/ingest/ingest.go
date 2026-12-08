@@ -27,7 +27,7 @@ func Logpush(line []byte) (r event.Record, err error) {
 
 var (
 	errMissing = errors.New("missing required field")
-	errStatus  = errors.New("status is not an HTTP status code")
+	errStatus  = errors.New("status is not a 3-digit status code")
 )
 
 // Generic decodes the source-neutral format: ts, host, status, lat and lon are required.
@@ -51,7 +51,7 @@ func Generic(line []byte) (event.Record, error) {
 	if g.TS == 0 || g.Host == "" || g.Status == nil || g.Lat == nil || g.Lon == nil {
 		return event.Record{}, errMissing
 	}
-	if *g.Status < 100 || *g.Status > 599 {
+	if *g.Status < 100 || *g.Status > 699 { // 6xx: SIP global failures
 		return event.Record{}, errStatus
 	}
 	r := event.Record{

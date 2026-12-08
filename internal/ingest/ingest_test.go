@@ -68,17 +68,21 @@ func TestGeneric(t *testing.T) {
 		`{"ts":1791990367123,"host":"a","status":403,"lat":1,"lon":2,"blocked":true}`,
 		`{"ts":1791990367123000000,"host":"a","status":200,"lat":1,"lon":2}`,
 		`{"ts":1791990367123000,"host":"a","status":200,"lat":1,"lon":2}`, // us
-		`{"host":"a","status":200,"lat":1,"lon":2}`,                       // no ts
+		`{"ts":1791990367123,"host":"a","status":600,"lat":1,"lon":2}`,    // SIP 6xx
+		`{"ts":1791990367123,"host":"a","status":699,"origin_status":0,"lat":1,"lon":2}`,
+		`{"host":"a","status":200,"lat":1,"lon":2}`, // no ts
 		`{"ts":"yesterday","host":"a","status":200,"lat":1,"lon":2}`,
 		`{"ts":1791990367,"status":200,"lat":1,"lon":2}`,    // no host
 		`{"ts":1791990367,"host":"a","lat":1,"lon":2}`,      // no status
 		`{"ts":1791990367,"host":"a","status":200,"lon":2}`, // no lat
 		`{"ts":1791990367,"host":"a","status":9999,"lat":1,"lon":2}`,
+		`{"ts":1791990367,"host":"a","status":99,"lat":1,"lon":2}`,
+		`{"ts":1791990367,"host":"a","status":700,"lat":1,"lon":2}`,
 		`{"ts":1791990367,"host":"a","status":-5,"lat":1,"lon":2}`,
 	}, "\n")
 	var recs []event.Record
 	bad, err := Records(strings.NewReader(body), 1<<20, Generic, func(r event.Record) { recs = append(recs, r) })
-	if err != nil || bad != 7 || len(recs) != 5 {
+	if err != nil || bad != 9 || len(recs) != 7 {
 		t.Fatalf("recs %d bad %d err %v", len(recs), bad, err)
 	}
 	r := recs[0]
@@ -89,6 +93,9 @@ func TestGeneric(t *testing.T) {
 	}
 	if recs[1].Outcome() != event.EdgeError || recs[2].Outcome() != event.Mitigated || recs[3].Outcome() != event.OK {
 		t.Fatalf("outcomes %v %v %v", recs[1].Outcome(), recs[2].Outcome(), recs[3].Outcome())
+	}
+	if recs[5].EdgeResponseStatus != 600 || recs[5].Outcome() != event.ClientError || recs[6].Outcome() != event.ClientError {
+		t.Fatalf("6xx: %+v %v", recs[5], recs[6].Outcome())
 	}
 	for i, r := range recs[1:] { // seconds, ms, ns and us all land on the same instant (float ms to the microsecond)
 		if d := int64(r.EdgeStartTimestamp) - ns; d < -1000 || d > 1000 {
@@ -137,7 +144,7 @@ func FuzzGeneric(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, line []byte) {
 		if r, err := Generic(line); err == nil {
-			if r.ClientRequestHost == "" || r.EdgeStartTimestamp <= 0 || r.EdgeResponseStatus < 100 || r.EdgeResponseStatus > 599 {
+			if r.ClientRequestHost == "" || r.EdgeStartTimestamp <= 0 || r.EdgeResponseStatus < 100 || r.EdgeResponseStatus > 699 {
 				t.Fatalf("accepted without host, ts or a valid status: %+v", r)
 			}
 			checkRecord(t, r)

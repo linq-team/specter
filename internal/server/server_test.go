@@ -519,6 +519,7 @@ func TestIngestGenericFormat(t *testing.T) {
 		fmt.Sprintf(`{"ts":%d,"host":"API.example.com","path":"/v3/chats/1","method":"GET","status":200,"lat":51.5,"lon":-0.12,"colo":"LHR","asn":2856}`, ts),
 		fmt.Sprintf(`{"ts":%d,"host":"api.example.com","status":403,"lat":51.5,"lon":-0.12,"blocked":true}`, ts),
 		fmt.Sprintf(`{"ts":%d,"host":"api.example.com","status":502,"origin_status":0,"lat":51.5,"lon":-0.12}`, ts),
+		fmt.Sprintf(`{"ts":%d,"host":"api.example.com","status":603,"lat":51.5,"lon":-0.12}`, ts), // SIP Decline
 		fmt.Sprintf(`{"ts":%d,"host":"other.example","status":200,"lat":1,"lon":1}`, ts),
 		`{"host":"api.example.com","status":200,"lat":1,"lon":1}`, // no ts: bad
 	}, "\n")
@@ -533,15 +534,20 @@ func TestIngestGenericFormat(t *testing.T) {
 	if err := json.Unmarshal(msg, &b); err != nil {
 		t.Fatal(err)
 	}
-	if b.Totals != (event.Totals{OK: 1, Mitigated: 1, EdgeError: 1}) || len(b.Events) != 3 || cnt.Records.Load() != 3 {
+	if b.Totals != (event.Totals{OK: 1, ClientError: 1, Mitigated: 1, EdgeError: 1}) || len(b.Events) != 4 || cnt.Records.Load() != 4 {
 		t.Fatalf("batch %+v records %d", b, cnt.Records.Load())
 	}
 	apis := map[string]int{}
 	for _, e := range b.Events {
 		apis[e.API]++
 	}
-	if apis["partner"] != 1 || apis["api"] != 2 {
+	if apis["partner"] != 1 || apis["api"] != 3 {
 		t.Fatalf("apis %v", apis)
+	}
+	var q summary.Response
+	if _, sb := get(t, srv.URL+"/api/summary?minutes=5&api=api"); json.Unmarshal(sb, &q) != nil ||
+		q.Statuses["603"] != 1 || q.ByOutcome.ClientError != 1 || q.ByOutcome.EdgeError != 1 {
+		t.Fatalf("summary %s", sb)
 	}
 	if code := post(t, srv, "/ingest?format=syslog", testutil.Gzip(body)); code != http.StatusBadRequest {
 		t.Fatalf("unknown format: %d", code)

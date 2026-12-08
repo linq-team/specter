@@ -167,6 +167,8 @@ func (r Record) Outcome() Outcome {
 	switch {
 	case mitigating[r.SecurityAction] || slices.ContainsFunc(r.SecurityActions, func(a string) bool { return mitigating[a] }):
 		return Mitigated
+	case r.EdgeResponseStatus >= 600 && r.EdgeResponseStatus < 700:
+		return ClientError // SIP global failure, such as 603 Decline: the callee's answer
 	case r.EdgeResponseStatus >= 500 && r.OriginResponseStatus == 0:
 		return EdgeError
 	case r.EdgeResponseStatus >= 500:
@@ -201,9 +203,9 @@ func ValidColo(c string) string {
 	return c
 }
 
-// Status is EdgeResponseStatus when it is a 3-digit HTTP code, else 0.
+// Status is EdgeResponseStatus when it is a 3-digit HTTP or SIP code (100 to 699), else 0.
 func (r Record) Status() int {
-	if r.EdgeResponseStatus < 100 || r.EdgeResponseStatus > 599 {
+	if r.EdgeResponseStatus < 100 || r.EdgeResponseStatus > 699 {
 		return 0
 	}
 	return r.EdgeResponseStatus
