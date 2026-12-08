@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.2.0](https://github.com/linq-team/specter/compare/v0.1.3...v0.2.0) (2026-12-08)
+
+
+### Features
+
+* accept several ingest tokens for rotation and per-source senders ([#20](https://github.com/linq-team/specter/issues/20)) ([b16e316](https://github.com/linq-team/specter/commit/b16e316bc0056ad408fd88d6c2cf9bdcedbe8651))
+* **ingest:** accept 6xx status codes ([#16](https://github.com/linq-team/specter/issues/16)) ([dbb55be](https://github.com/linq-team/specter/commit/dbb55becd9be79f1414af53d595a602965f9102f))
+* **ingest:** accept OpenTelemetry logs over OTLP/HTTP JSON ([#19](https://github.com/linq-team/specter/issues/19)) ([93281b4](https://github.com/linq-team/specter/commit/93281b4d81dea907398dd141a1a7a4f57717ad73))
+* **metrics:** count ingest batches and records by format ([#21](https://github.com/linq-team/specter/issues/21)) ([155ea1c](https://github.com/linq-team/specter/commit/155ea1c691d9fb313a90e40fdf0acf584b5a7a20))
+
+
+### Bug Fixes
+
+* **scripts:** send a realistic traffic mix from send-sample ([#14](https://github.com/linq-team/specter/issues/14)) ([63cd125](https://github.com/linq-team/specter/commit/63cd1256a946957409db8a828907de7f4f8514d8))
+
 ## [0.1.3](https://github.com/linq-team/specter/compare/v0.1.2...v0.1.3) (2026-12-07)
 
 
