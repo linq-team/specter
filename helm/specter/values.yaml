@@ -149,6 +149,10 @@ grafanaAlerts:
   receiver: ""
   datasourceUid: prometheus
   labels: {}
+  ingestStalled:
+    # Ingest format SpecterIngestStalled watches: logpush, generic or otlp. Empty counts every format,
+    # so another source that keeps posting hides a stalled Logpush job.
+    format: ""
 
 # Grafana dashboard as a ConfigMap for the Grafana sidecar. Panels use the app's OTLP metrics
 # (unsuffixed names, e.g. specter_viewers), kube-state-metrics and cAdvisor.

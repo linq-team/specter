@@ -59,6 +59,7 @@ grafanaAlerts:
   receiver: example-contact-point
   datasourceUid: example-prometheus
   labels: {team: example}
+  ingestStalled: {format: logpush}
 grafanaDashboard:
   enabled: true
   namespace: monitoring

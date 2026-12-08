@@ -11,15 +11,37 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"sync/atomic"
 	"time"
 )
 
+// formats are the values of the format attribute on the ingest counters, one series each.
+var formats = [...]string{"logpush", "generic", "otlp"}
+
+// ByFormat counts per ingest format. Unknown formats are not counted, so the series stay fixed.
+type ByFormat [len(formats)]atomic.Int64
+
+// Add adds n to format's count.
+func (b *ByFormat) Add(format string, n int64) {
+	if i := slices.Index(formats[:], format); i >= 0 {
+		b[i].Add(n)
+	}
+}
+
+// Load returns format's count, 0 for an unknown format.
+func (b *ByFormat) Load(format string) int64 {
+	if i := slices.Index(formats[:], format); i >= 0 {
+		return b[i].Load()
+	}
+	return 0
+}
+
 // Counters are cumulative since process start; the last three are gauges.
 type Counters struct {
-	Batches        atomic.Int64
-	Records        atomic.Int64
+	Batches        ByFormat
+	Records        ByFormat
 	Truncated      atomic.Int64 // batches cut short after some records were counted
 	LiveRecords    atomic.Int64 // Instant Logs records drawn
 	LiveLate       atomic.Int64 // Instant Logs records dropped as too late
@@ -35,6 +57,7 @@ type attr struct {
 }
 
 type dataPoint struct {
+	Attributes        []attr `json:"attributes,omitempty"`
 	StartTimeUnixNano string `json:"startTimeUnixNano"`
 	TimeUnixNano      string `json:"timeUnixNano"`
 	AsInt             string `json:"asInt"`
@@ -69,6 +92,19 @@ func counter(name, unit string, v int64, start, now time.Time) metric {
 	return metric{Name: name, Unit: unit, Sum: &sum{AggregationTemporality: 2, IsMonotonic: true, DataPoints: point(v, start, now)}}
 }
 
+// byFormat sends every format, zeros included, so a series exists before its first batch and
+// increase() counts that batch.
+func byFormat(name, unit string, b *ByFormat, start, now time.Time) metric {
+	m := counter(name, unit, 0, start, now)
+	m.Sum.DataPoints = nil
+	for i, f := range formats {
+		p := point(b[i].Load(), start, now)
+		p[0].Attributes = []attr{{Key: "format", Value: map[string]string{"stringValue": f}}}
+		m.Sum.DataPoints = append(m.Sum.DataPoints, p...)
+	}
+	return m
+}
+
 func gaugeOf(name, unit string, v int64, start, now time.Time) metric {
 	return metric{Name: name, Unit: unit, Gauge: &gauge{DataPoints: point(v, start, now)}}
 }
@@ -86,8 +122,8 @@ func payload(c *Counters, start, now time.Time) ([]byte, error) {
 			"scopeMetrics": []any{map[string]any{
 				"scope": map[string]string{"name": "specter"},
 				"metrics": []metric{
-					counter("specter.ingest.batches", "{batch}", c.Batches.Load(), start, now),
-					counter("specter.ingest.records", "{record}", c.Records.Load(), start, now),
+					byFormat("specter.ingest.batches", "{batch}", &c.Batches, start, now),
+					byFormat("specter.ingest.records", "{record}", &c.Records, start, now),
 					counter("specter.ingest.truncated", "{batch}", c.Truncated.Load(), start, now),
 					counter("specter.live.records", "{record}", c.LiveRecords.Load(), start, now),
 					counter("specter.live.late", "{record}", c.LiveLate.Load(), start, now),

@@ -389,6 +389,20 @@
           "additionalProperties": {
             "type": "string"
           }
+        },
+        "ingestStalled": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "format": {
+              "enum": [
+                "",
+                "logpush",
+                "generic",
+                "otlp"
+              ]
+            }
+          }
         }
       }
     },

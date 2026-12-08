@@ -2,6 +2,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -227,8 +228,9 @@ func (a *app) serveIngest(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte("ok")) // includes Logpush's destination validation POST
 		return
 	}
-	a.Counters.Batches.Add(1)
-	a.Counters.Records.Add(int64(col.seen))
+	kind := cmp.Or(format, "logpush") // the format attribute on the ingest counters
+	a.Counters.Batches.Add(kind, 1)
+	a.Counters.Records.Add(kind, int64(col.seen))
 	logpush := format == ""
 	if logpush && newest > 0 { // records without a timestamp would report a 56-year lag
 		a.Counters.LogpushLagMs.Store(now.Sub(newest.Time()).Milliseconds())

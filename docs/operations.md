@@ -78,8 +78,8 @@ Every 30 seconds Specter pushes OTLP JSON with `service.name=specter` and `servi
 
 | Metric | Type | Meaning |
 | --- | --- | --- |
-| `specter.ingest.batches` | cumulative counter | Ingest batches with at least one record that matched an API rule |
-| `specter.ingest.records` | cumulative counter | Records in those batches that matched an API rule |
+| `specter.ingest.batches` | cumulative counter | Ingest batches with at least one record that matched an API rule, with attribute `format`: `logpush`, `generic` or `otlp` |
+| `specter.ingest.records` | cumulative counter | Records in those batches that matched an API rule, with the same `format` attribute |
 | `specter.ingest.truncated` | cumulative counter | Batches that broke after some records were counted. The rest of each was lost, see [`ingest batch cut short`](#logs) |
 | `specter.live.records` | cumulative counter | Instant Logs records that matched an API and were not late. Records without a usable location count but draw no arc |
 | `specter.live.late` | cumulative counter | Instant Logs records dropped for arriving over 20s late |
@@ -90,6 +90,8 @@ Every 30 seconds Specter pushes OTLP JSON with `service.name=specter` and `servi
 
 In Prometheus-compatible stores these usually appear as `specter_ingest_batches` and `specter_ingest_records`,
 possibly with a `_total` suffix, depending on your collector. Counters restart from zero with the process.
+Every `format` series is sent from the start, at zero until its first batch, so sum without `format` for the
+total.
 
 `grafanaDashboard.enabled` ships a dashboard of these plus pod health, CPU, memory and network for the Grafana
 sidecar. Its panels assume the unsuffixed names above.
@@ -102,7 +104,15 @@ to fire on quiet periods, and widen the window to suit your traffic:
 sum(increase(specter_ingest_batches[10m])) < 1
 ```
 
-The chart can ship this as a Grafana alert (`grafanaAlerts.enabled`, rule `SpecterIngestStalled`), plus
+That sum covers every format, so with a second source posting regularly a stalled Logpush job no longer fires
+it. Alert per source instead:
+
+```promql
+sum(increase(specter_ingest_batches{format="logpush"}[10m])) < 1
+```
+
+The chart can ship this as a Grafana alert (`grafanaAlerts.enabled`, rule `SpecterIngestStalled`; set
+`grafanaAlerts.ingestStalled.format` to watch one format), plus
 `SpecterDown` and `CloudflaredDegraded` based on kube-state-metrics. Like the dashboard, the rules assume the
 unsuffixed metric names. Also enable Cloudflare's email for disabled Logpush jobs (`alert_email` in the
 Terraform module).

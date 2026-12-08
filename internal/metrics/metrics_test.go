@@ -14,8 +14,11 @@ import (
 func TestPayloadIsCumulativeOTLP(t *testing.T) {
 	t.Parallel()
 	var c Counters
-	c.Batches.Add(3)
-	c.Records.Add(4200)
+	c.Batches.Add("logpush", 2)
+	c.Batches.Add("otlp", 1)
+	c.Records.Add("logpush", 4000)
+	c.Records.Add("generic", 200)
+	c.Records.Add("unknown", 9) // rejected before counting; must not add a series
 	c.Viewers.Store(7)
 	c.Truncated.Add(2)
 	b, err := payload(&c, time.Unix(100, 0), time.Unix(130, 0))
@@ -45,6 +48,12 @@ func TestPayloadIsCumulativeOTLP(t *testing.T) {
 						AggregationTemporality int  `json:"aggregationTemporality"`
 						IsMonotonic            bool `json:"isMonotonic"`
 						DataPoints             []struct {
+							Attributes []struct {
+								Key   string `json:"key"`
+								Value struct {
+									StringValue string `json:"stringValue"`
+								} `json:"value"`
+							} `json:"attributes"`
 							StartTimeUnixNano string `json:"startTimeUnixNano"`
 							TimeUnixNano      string `json:"timeUnixNano"`
 							AsInt             string `json:"asInt"`
@@ -70,15 +79,34 @@ func TestPayloadIsCumulativeOTLP(t *testing.T) {
 		if m.Sum.AggregationTemporality != 2 || !m.Sum.IsMonotonic {
 			t.Fatalf("%s is not a cumulative monotonic sum", m.Name)
 		}
-		dp := m.Sum.DataPoints[0]
-		if dp.StartTimeUnixNano != "100000000000" || dp.TimeUnixNano != "130000000000" {
-			t.Fatalf("%s times %+v", m.Name, dp)
+		for _, dp := range m.Sum.DataPoints {
+			if dp.StartTimeUnixNano != "100000000000" || dp.TimeUnixNano != "130000000000" {
+				t.Fatalf("%s times %+v", m.Name, dp)
+			}
+			key := m.Name + " " + m.Unit
+			for _, a := range dp.Attributes {
+				key += " " + a.Key + "=" + a.Value.StringValue
+			}
+			got[key] = dp.AsInt
 		}
-		got[m.Name+" "+m.Unit] = dp.AsInt
 	}
-	if got["specter.ingest.batches {batch}"] != "3" || got["specter.ingest.records {record}"] != "4200" || got["specter.viewers {viewer}"] != "7" ||
-		got["specter.ingest.truncated {batch}"] != "2" {
-		t.Fatalf("metrics %v", got)
+	want := map[string]string{
+		"specter.ingest.batches {batch} format=logpush":  "2",
+		"specter.ingest.batches {batch} format=generic":  "0", // zeros too, so increase() sees the first batch
+		"specter.ingest.batches {batch} format=otlp":     "1",
+		"specter.ingest.records {record} format=logpush": "4000",
+		"specter.ingest.records {record} format=generic": "200",
+		"specter.ingest.records {record} format=otlp":    "0",
+		"specter.ingest.truncated {batch}":               "2",
+		"specter.viewers {viewer}":                       "7",
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Fatalf("%s = %q, want %q; all %v", k, got[k], v, got)
+		}
+	}
+	if n := len(got); n != 13 { // 2 x 3 formats + 4 counters + 3 gauges: fixed whatever was counted
+		t.Fatalf("%d series: %v", n, got)
 	}
 }
 
@@ -95,7 +123,7 @@ func TestPushPostsJSON(t *testing.T) {
 	}))
 	defer srv.Close()
 	var c Counters
-	c.Batches.Add(1)
+	c.Batches.Add("logpush", 1)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go Push(ctx, srv.URL, 20*time.Millisecond, &c, func() {})
