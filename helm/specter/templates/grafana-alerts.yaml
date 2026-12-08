@@ -4,11 +4,17 @@
 {{- $name := include "specter.fullname" . }}
 {{- $id := include "specter.grafanaId" . }}
 {{- $uid := $id | sha256sum | trunc 10 }}
+{{- $selector := "" }}
+{{- $batches := "ingest batches" }}
+{{- with $g.ingestStalled.format }}
+{{- $selector = printf "{format=%q}" . }}
+{{- $batches = printf "%s batches" . }}
+{{- end }}
 {{- $rules := list
   (dict "uid" (printf "specter-ingest-stalled-%s" $uid) "title" "SpecterIngestStalled" "for" "5m" "severity" "warning" "noData" "Alerting"
-    "summary" "Specter has received no ingest batches for about 10 minutes"
+    "summary" (printf "Specter has received no %s for about 10 minutes" $batches)
     "description" "Check the specter pod logs and the log source feeding /ingest (for Logpush, the job's last_error)."
-    "expr" "sum(increase(specter_ingest_batches[10m]))" "threshold" 1)
+    "expr" (printf "sum(increase(specter_ingest_batches%s[10m]))" $selector) "threshold" 1)
   (dict "uid" (printf "specter-down-%s" $uid) "title" "SpecterDown" "for" "3m" "severity" "critical" "noData" "OK"
     "summary" "No specter pod is available"
     "description" "The map is down. Check the specter pod and its rollout status."

@@ -53,6 +53,8 @@ helm: ## helm lint and kubeconform for every values file in helm/specter/ci
 		|| { echo "allowOpenIngest with existingSecret must render only SPECTER_INGEST_TOKEN"; exit 1; }
 	@helm template specter helm/specter -f helm/specter/ci/open-ingest-values.yaml | grep -q 'name: SPECTER_ALLOW_OPEN_INGEST' \
 		|| { echo "allowOpenIngest without existingSecret must render SPECTER_ALLOW_OPEN_INGEST"; exit 1; }
+	@helm template specter helm/specter -f helm/specter/ci/full-values.yaml | grep -qF 'specter_ingest_batches{format=\"logpush\"}[10m]' \
+		|| { echo "grafanaAlerts.ingestStalled.format must scope SpecterIngestStalled to that format"; exit 1; }
 
 pins: ## Pins Dependabot cannot update that are behind the newest release (weekly in CI)
 	python3 scripts/check-pins.py

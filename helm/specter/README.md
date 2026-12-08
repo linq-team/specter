@@ -140,6 +140,13 @@ combinations CI renders and validates.
 - Pods run as UID/GID 65532 under the restricted Pod Security Standard. On OpenShift, whose restricted
   SCC assigns its own UID range, use an SCC that allows 65532 (for example `nonroot-v2`).
 
+## Grafana alerts
+
+`grafanaAlerts.enabled` ships the alert rules as a ConfigMap for the Grafana sidecar. `SpecterIngestStalled`
+counts batches of every ingest format, so while another source (generic NDJSON or OTLP) keeps posting, a
+stalled Logpush job does not fire it. Set `grafanaAlerts.ingestStalled.format` to `logpush`, `generic` or
+`otlp` to watch only that format. Empty, the default, counts them all.
+
 Logs, metrics, the Grafana dashboard and alerts, restarts and troubleshooting are in
 [docs/operations.md](../../docs/operations.md).
 

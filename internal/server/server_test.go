@@ -107,7 +107,7 @@ func TestValidationProbe(t *testing.T) {
 	if code := post(t, srv, "/ingest", testutil.Gzip(`{"content":"tests"}`)); code != 200 {
 		t.Fatalf("code %d", code)
 	}
-	if c.Batches.Load() != 0 || c.Records.Load() != 0 {
+	if c.Batches.Load("logpush") != 0 || c.Records.Load("logpush") != 0 {
 		t.Fatal("probe must not count as ingest")
 	}
 }
@@ -150,8 +150,8 @@ func TestIngestPublishes(t *testing.T) {
 	if len(b.Events) != 2 || b.Totals != (event.Totals{OK: 2, Mitigated: 1}) {
 		t.Fatalf("batch %+v", b)
 	}
-	if cnt.Batches.Load() != 1 || cnt.Records.Load() != 3 {
-		t.Fatalf("counters batches %d records %d", cnt.Batches.Load(), cnt.Records.Load())
+	if cnt.Batches.Load("logpush") != 1 || cnt.Records.Load("logpush") != 3 {
+		t.Fatalf("counters batches %d records %d", cnt.Batches.Load("logpush"), cnt.Records.Load("logpush"))
 	}
 }
 
@@ -195,8 +195,8 @@ func TestIngestEscapedPathRejected(t *testing.T) {
 	if code := post(t, srv, "/%69ngest", testutil.Gzip(line(""))); code != http.StatusNotFound {
 		t.Fatalf("code %d", code)
 	}
-	if c.Batches.Load() != 0 || c.Records.Load() != 0 {
-		t.Fatalf("counted: %d batches, %d records", c.Batches.Load(), c.Records.Load())
+	if c.Batches.Load("logpush") != 0 || c.Records.Load("logpush") != 0 {
+		t.Fatalf("counted: %d batches, %d records", c.Batches.Load("logpush"), c.Records.Load("logpush"))
 	}
 }
 
@@ -243,7 +243,7 @@ func TestIngestAllBadLinesIs400(t *testing.T) {
 	if code := post(t, srv, "/ingest", testutil.Gzip("garbage\nmore garbage\n")); code != http.StatusBadRequest {
 		t.Fatalf("code %d", code)
 	}
-	if c.Batches.Load() != 0 {
+	if c.Batches.Load("logpush") != 0 {
 		t.Fatal("broken batch counted")
 	}
 }
@@ -257,8 +257,8 @@ func TestIngestCutShortKeepsTheHead(t *testing.T) {
 	if code := post(t, srv, "/ingest", full[:len(full)-6]); code != http.StatusNoContent { // gzip trailer cut
 		t.Fatalf("code %d", code)
 	}
-	if c.Records.Load() != 100 || c.Batches.Load() != 1 || c.Truncated.Load() != 1 {
-		t.Fatalf("records %d batches %d truncated %d", c.Records.Load(), c.Batches.Load(), c.Truncated.Load())
+	if c.Records.Load("logpush") != 100 || c.Batches.Load("logpush") != 1 || c.Truncated.Load() != 1 {
+		t.Fatalf("records %d batches %d truncated %d", c.Records.Load("logpush"), c.Batches.Load("logpush"), c.Truncated.Load())
 	}
 	other := testutil.Gzip(strings.Repeat(line(`,"ClientRequestHost":"other.example"`)+"\n", 100))
 	if code := post(t, srv, "/ingest", other[:len(other)-6]); code != http.StatusBadRequest { // nothing counted
@@ -564,8 +564,8 @@ func TestIngestGenericFormat(t *testing.T) {
 	if err := json.Unmarshal(msg, &b); err != nil {
 		t.Fatal(err)
 	}
-	if b.Totals != (event.Totals{OK: 1, ClientError: 1, Mitigated: 1, EdgeError: 1}) || len(b.Events) != 4 || cnt.Records.Load() != 4 {
-		t.Fatalf("batch %+v records %d", b, cnt.Records.Load())
+	if b.Totals != (event.Totals{OK: 1, ClientError: 1, Mitigated: 1, EdgeError: 1}) || len(b.Events) != 4 || cnt.Records.Load("generic") != 4 {
+		t.Fatalf("batch %+v records %d", b, cnt.Records.Load("generic"))
 	}
 	apis := map[string]int{}
 	for _, e := range b.Events {
@@ -674,8 +674,8 @@ func TestIngestOTLP(t *testing.T) {
 	if err := json.Unmarshal(msg, &batch); err != nil {
 		t.Fatal(err)
 	}
-	if batch.Totals != (event.Totals{OK: 1, ClientError: 1, EdgeError: 1}) || len(batch.Events) != 3 || cnt.Records.Load() != 3 {
-		t.Fatalf("batch %+v records %d", batch, cnt.Records.Load())
+	if batch.Totals != (event.Totals{OK: 1, ClientError: 1, EdgeError: 1}) || len(batch.Events) != 3 || cnt.Records.Load("otlp") != 3 {
+		t.Fatalf("batch %+v records %d", batch, cnt.Records.Load("otlp"))
 	}
 	var q summary.Response
 	if _, sb := get(t, srv.URL+"/api/summary?minutes=5&api=api"); json.Unmarshal(sb, &q) != nil || q.Statuses["603"] != 1 || q.ByOutcome.EdgeError != 1 {

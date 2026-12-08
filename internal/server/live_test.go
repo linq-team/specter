@@ -39,7 +39,7 @@ func TestLiveMutesLogpushArcs(t *testing.T) {
 	if code := post(t, srv, "/ingest", testutil.Gzip(line(fmt.Sprintf(`,"EdgeStartTimestamp":%d`, time.Now().Add(-time.Second).UnixNano())))); code != 204 {
 		t.Fatalf("code %d", code)
 	}
-	if cnt.Batches.Load() != 1 {
+	if cnt.Batches.Load("logpush") != 1 {
 		t.Fatal("logpush batch not counted")
 	}
 	if lag := cnt.LogpushLagMs.Load(); lag < 1000 || lag > 60000 {
