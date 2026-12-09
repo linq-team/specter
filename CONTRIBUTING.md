@@ -106,9 +106,9 @@ No sign-off line is needed.
 
 ### Review
 
-- The maintainer is requested automatically ([CODEOWNERS](.github/CODEOWNERS)) and labels are added by path.
+- Labels are added by path.
 - Expect a first response within a week, usually sooner. If a PR sits quiet longer, a polite ping is welcome.
-- A PR merges when CI and the title check pass and the maintainer approves. Reviewers may push small fixes to
+- A PR merges when CI and the title check pass and one reviewer approves. Reviewers may push small fixes to
   your branch or suggest changes; resolve threads you have addressed.
 - PRs never go stale automatically. If one is abandoned, we may close it or finish it with credit to you.
 
