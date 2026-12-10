@@ -14,6 +14,8 @@ const LIFE_MS = 3000;
 const RING_MS = 500;
 const LANE_MAX = 3; // live arcs per route and outcome; busier lanes draw wider instead of brighter
 const BG = "#0b0e14";
+// Errors redrawn opaque on top, in this order: 5xx last, so it wins a trunk it shares with other errors.
+const ERROR_ORDER = /** @type {const} */ (["mitigated", "client_error", "edge_error", "server_error"]).map((k) => OUTCOMES[k].color);
 
 const motionQuery = matchMedia("(prefers-reduced-motion: reduce)");
 export let reduceMotion = motionQuery.matches;
@@ -41,7 +43,7 @@ export const redraw = () => {
 
 /**
  * Starts drawing. `match` says whether an event is in the card's selection (undefined: nothing selected);
- * `overlay` paints on top of the arcs.
+ * `hot` whether it is on a hot route; `overlay` paints on top of the arcs.
  * @param {object} o
  * @param {import("/vendor/maplibre/maplibre-gl.mjs").Map} o.map
  * @param {import("./types.js").Config["origin"]} o.origin
@@ -50,10 +52,11 @@ export const redraw = () => {
  * @param {() => number} o.serverNow
  * @param {boolean} o.big larger labels, for a TV across the room
  * @param {(e: LiveEvent) => boolean | undefined} o.match
+ * @param {(e: LiveEvent) => boolean} o.hot
  * @param {(ctx: CanvasRenderingContext2D) => void} o.overlay
  * @returns {(batch: import("./types.js").Batch) => void} enqueue
  */
-export function startFx({ map, origin: o, colos, shown, serverNow, big, match, overlay }) {
+export function startFx({ map, origin: o, colos, shown, serverNow, big, match, hot, overlay }) {
   const ORIGIN = /** @type {[number, number]} */ ([o.lon, o.lat]);
   const canvas = /** @type {HTMLCanvasElement} */ ($("fx"));
   const ctx = /** @type {CanvasRenderingContext2D} */ (canvas.getContext("2d"));
@@ -218,8 +221,9 @@ export function startFx({ map, origin: o, colos, shown, serverNow, big, match, o
     // Additive blending: overlapping traffic reads as brightness, not thickness.
     ctx.globalCompositeOperation = "lighter";
     const dots = new Map(); // colo code to its cached screen point
-    /** @type {Map<string, [Pt[], number, number][]>} */
-    const heads = new Map(); // color to error comet heads, redrawn opaque below
+    /** @type {Map<string, [Pt[], number, number, number][]>} */
+    const heads = new Map(); // color to error stretches redrawn opaque below: comet heads, or whole arcs with reduced motion
+    for (const c of ERROR_ORDER) heads.set(c, []);
     // Per place and RING_MS, one ripple, plus one for an error: per-request rings summed to white blobs on busy cities.
     const rung = new Set();
     const ringOwner = (/** @type {Arc} */ l, /** @type {string} */ key) => {
@@ -254,11 +258,16 @@ export function startFx({ map, origin: o, colos, shown, serverNow, big, match, o
       }
       const pts = /** @type {Pt[]} */ (l.pts),
         end = pts.length - 1;
+      /** @type {[number, number] | null} */
+      let head = null; // the stretch an error redraws opaque below
       if (reduceMotion) {
-        ctx.globalAlpha = a;
+        ctx.globalAlpha = 0.35 * a; // whole arcs, dimmer than comets: "lighter" sums shared trunks to white
         ctx.beginPath();
         trace(pts, 0, end);
         ctx.stroke();
+        // A whole opaque arc paints the trunk it shares with other routes, so only a hot route's errors:
+        // one sampled 5xx on a healthy trunk, a 4xx or a block stays blended.
+        if (err && hot(l.e)) head = [0, end];
       } else {
         // Comet: the head reaches the origin at 2/3 of its life, then the tail drains into it.
         const hd = Math.min(1, p * 1.5) * end,
@@ -277,10 +286,7 @@ export function startFx({ map, origin: o, colos, shown, serverNow, big, match, o
           ctx.lineWidth = 2.5 * wide;
           ctx.globalAlpha = 0.7 * a;
           ctx.stroke(); // head
-          if (l.e.outcome !== "ok" && a > 0.5 && hi !== false) {
-            if (!heads.has(color)) heads.set(color, []);
-            heads.get(color)?.push([pts, Math.max(t0, hd - 0.8), hd]);
-          }
+          head = [Math.max(t0, hd - 0.8), hd];
         }
         if (ringOwner(l, `${l.e.lat},${l.e.lon}|${err}`)) {
           ctx.lineWidth = 1.5;
@@ -289,17 +295,27 @@ export function startFx({ map, origin: o, colos, shown, serverNow, big, match, o
           ctx.stroke();
         }
       }
+      if (head && l.e.outcome !== "ok" && hi !== false && (reduceMotion || a > 0.5)) {
+        if (!heads.has(color)) heads.set(color, []);
+        heads.get(color)?.push([pts, ...head, a]);
+      }
       if (pts.length > 13) dots.set(l.e.colo, pts[12]); // routed via a colo: arc() point 12 is the colo
     }
     ctx.globalCompositeOperation = "source-over";
-    // "lighter" sums busy lanes to white; error heads go on top unblended so they keep their hue.
-    // One stroke per color, so this costs at most four strokes a frame.
+    // "lighter" sums busy lanes to white; errors go on top unblended so they keep their hue.
+    // Comet heads take one stroke per color; with reduced motion each whole arc takes one, to fade with its life.
     ctx.lineWidth = 2;
-    ctx.globalAlpha = 0.9;
     for (const [color, segs] of heads) {
       ctx.strokeStyle = color;
       ctx.beginPath();
-      for (const [pts, a, b] of segs) trace(pts, a, b);
+      for (const [pts, s, e, a] of segs) {
+        trace(pts, s, e);
+        if (!reduceMotion) continue;
+        ctx.globalAlpha = 0.9 * a;
+        ctx.stroke();
+        ctx.beginPath();
+      }
+      ctx.globalAlpha = 0.9;
       ctx.stroke();
     }
     ctx.globalAlpha = 0.6;

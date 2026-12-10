@@ -219,7 +219,17 @@ const insights = initInsights({
   },
   onHot: (cells) => wall?.hot(cells),
 });
-const enqueue = startFx({ map, origin: config.origin, colos, shown, serverNow, big: kiosk, match: insights.match, overlay: insights.overlay });
+const enqueue = startFx({
+  map,
+  origin: config.origin,
+  colos,
+  shown,
+  serverNow,
+  big: kiosk,
+  match: insights.match,
+  hot: insights.hot,
+  overlay: insights.overlay,
+});
 connect({ onBatch: enqueue, onStatus: (text) => setStatus(text, connected), name: title });
 
 // MapLibre never fires "load" if its worker or the world data fails to load, and never refetches the

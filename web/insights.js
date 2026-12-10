@@ -17,6 +17,9 @@ const FILTERS = [
 const place = (/** @type {number} */ lat, /** @type {number} */ lon) => `${lat.toFixed(1)}, ${lon.toFixed(1)}`;
 const asnLabel = (/** @type {number} */ asn, /** @type {string} */ name = "") => (name ? `${name} (AS${asn})` : `AS${asn}`);
 const near = (/** @type {number} */ a, /** @type {number} */ b) => Math.abs(a - b) < 0.01;
+/** A hot route's identity, and of the events on it: API, place to a tenth of a degree, data center, network. */
+const routeKey = (/** @type {{ api: string, lat: number, lon: number, colo: string, asn: number }} */ r) =>
+  `${r.api}|${r.lat?.toFixed(1)},${r.lon?.toFixed(1)}|${r.colo}|${r.asn}`;
 const topError = (/** @type {HotRoute} */ r) => r.top_statuses?.find(([code]) => +code >= 500 && +code < 600)?.[0];
 
 /** @param {Selection} sel @param {(api: string) => string} apiLabel */
@@ -146,6 +149,7 @@ export function initInsights({ map, config, shownApis, colos, apiLabel, serverNo
   setText($("hot-title"), `Hot routes (${MINUTES} min)`);
   /** @type {Summary | null} */
   let global = null; // last unfiltered summary: hot routes and the clickable dots
+  let hotKeys = new Set(); // its hot routes, by routeKey
   /** @type {Selection | null} */
   let sel = null;
   /** @type {Summary | null} */
@@ -242,11 +246,13 @@ export function initInsights({ map, config, shownApis, colos, apiLabel, serverNo
     if (document.hidden) return;
     try {
       global = await getSummary();
+      hotKeys = new Set((global.hot_routes ?? []).map(routeKey));
       onSummary(global);
       renderHot();
       redraw();
     } catch (err) {
       onHot(null); // a stale route on the wall would read as current
+      hotKeys = new Set();
       setText(hotNote, `Summary unavailable (${/** @type {Error} */ (err).message}).`);
     }
     if (sel) loadCard();
@@ -351,6 +357,8 @@ export function initInsights({ map, config, shownApis, colos, apiLabel, serverNo
   document.addEventListener("visibilitychange", refresh);
 
   return {
+    /** Whether an event is on a hot route, as of the last summary. */
+    hot: (/** @type {import("./types.js").LiveEvent} */ e) => hotKeys.has(routeKey(e)),
     /** Whether an event is in the selection; undefined when nothing is selected. */
     match(/** @type {import("./types.js").LiveEvent} */ e) {
       const s = sel;
