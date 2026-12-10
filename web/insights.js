@@ -351,6 +351,7 @@ export function initInsights({ map, config, shownApis, colos, apiLabel, serverNo
   document.addEventListener("visibilitychange", refresh);
 
   return {
+    refresh,
     /** Whether an event is in the selection; undefined when nothing is selected. */
     match(/** @type {import("./types.js").LiveEvent} */ e) {
       const s = sel;

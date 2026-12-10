@@ -84,7 +84,10 @@ export function connect({ onBatch, onStatus, name }) {
       openedAt = Date.now();
       connected = true;
       skew = Infinity;
-      lastBatchWall = lastMsgWall = Date.now();
+      lastMsgWall = Date.now();
+      // The replay of the last minute gets 5s to bring a batch before the feed reads as quiet, so an
+      // outage's last counts never pass for live. Not when the feed was quiet before it went down: it stays so.
+      if (!lastBatchWall || downSince - lastBatchWall < 60000) lastBatchWall = Math.max(lastBatchWall, Date.now() - 55000);
       onStatus("live");
       checkBuild();
     });

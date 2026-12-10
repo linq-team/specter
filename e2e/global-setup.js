@@ -10,7 +10,7 @@ const root = fileURLToPath(new URL("..", import.meta.url));
 export const bin = (/** @type {string} */ name) => fileURLToPath(new URL(`./.bin/${name}`, import.meta.url));
 export const sender = bin("send-sample");
 
-export const sendSample = (count = 300) => execFileSync(sender, [`${baseURL}/ingest`, String(count)], { encoding: "utf8" }).trim();
+export const sendSample = (count = 300, origin = baseURL) => execFileSync(sender, [`${origin}/ingest`, String(count)], { encoding: "utf8" }).trim();
 
 export default function setup() {
   const go = (/** @type {string[]} */ ...args) => execFileSync("go", args, { cwd: root, stdio: "inherit" });

@@ -71,7 +71,7 @@ export function initKiosk(showView, views, view) {
       hot.hidden = !vals;
       for (const [i, v] of (vals ?? []).entries()) setText(hotCells[i], v);
     },
-    /** The panel's status line, but only when something is wrong or the feed is quiet ("" hides it). */
+    /** What is wrong with the feed or the counts, worded for the wall ("" hides it). */
     banner(/** @type {string} */ text) {
       banner.hidden = !text;
       setText(banner, text);

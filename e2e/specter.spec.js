@@ -300,6 +300,7 @@ const localeNum = (page, n) => page.evaluate((v) => v.toLocaleString(), n);
 
 test("the kiosk strip shows the last full minute's counts", async ({ page }) => {
   const byApi = await agedSummary(page);
+  sendSample(20); // a batch in the replay, or the feed reads as quiet and the strip as stale
   await page.goto("/?kiosk=1#US");
   const strip = page.locator("#kiosk-strip");
   const want = Object.fromEntries(OUTCOME_KEYS.map((k) => [k, total(byApi, k)]));
@@ -400,7 +401,7 @@ test.describe("failures and deploys", () => {
     // Three missed polls later, with traffic still flowing, the wall says the counts are out.
     await page.clock.fastForward("01:20");
     sendSample(20);
-    await expect(page.locator("#kiosk-banner")).toHaveText("live, counts unavailable, retrying");
+    await expect(page.locator("#kiosk-banner")).toHaveText("counts unavailable, retrying");
   });
 
   test("a module that fails to load heals with a reload", async ({ page }) => {
@@ -503,10 +504,63 @@ test.describe("failures and deploys", () => {
     await probed;
 
     s = await server.start("specter");
+    // The 20s poll this jump fires fails, so only the reconnect's own fetch can tell the server is new.
+    await page.route("**/api/summary**", (route) => route.abort(), { times: 1 });
     await page.clock.fastForward("00:40"); // the next reconnect attempt
     await expect(page.locator("#status")).toHaveText(/^live/);
     await expect(page.locator("#kiosk-banner")).toBeHidden();
     expect(navigations, "no reload while down or after").toEqual([]);
+  });
+
+  test("a kiosk that loads during an ingest outage dims its counts within seconds", async ({ page, server }) => {
+    await server.start("specter"); // no traffic: nothing to replay
+    // A server under a minute old is never called quiet (a deploy), so make this one look older.
+    await page.route("**/api/summary**", async (route) => {
+      const s = await (await route.fetch()).json();
+      delete s.since;
+      await route.fulfill({ json: s });
+    });
+    await page.addInitScript(() => {
+      window.banners = []; // every text the wall's banner shows
+      new MutationObserver(() => {
+        const b = document.getElementById("kiosk-banner");
+        if (b && !b.hidden && b.textContent && b.textContent !== window.banners.at(-1)) window.banners.push(b.textContent);
+      }).observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+    });
+    await page.clock.install();
+    await page.goto(`${server.origin}/?kiosk=1#US`);
+    await expect(page.locator("#status")).toHaveText(/^live/);
+    await page.clock.fastForward("00:10");
+    await expect(page.locator("#kiosk-banner")).toHaveText("no traffic in the last minute");
+    expect(await page.evaluate(() => window.banners), "no 'connecting' banner on load").toEqual(["no traffic in the last minute"]);
+
+    // Traffic, then a minute without: the lag line goes with the counts, not under "no traffic".
+    sendSample(20, server.origin);
+    const lag = page.locator("#kiosk-when span");
+    await expect(lag).toHaveText(/behind/);
+    await expect(page.locator("#kiosk-banner")).toBeHidden();
+    await page.clock.fastForward("01:05"); // under the 70s for late counts and the 120s for a dead socket
+    await expect(page.locator("#kiosk-banner")).toHaveText("no traffic in the last minute");
+    await expect(lag, "no lag line under 'no traffic'").toHaveText("");
+  });
+
+  test("a just-started server is not called quiet in its first minute, whatever the kiosk's clock says", async ({ page, server }) => {
+    await server.start("specter"); // as after a deploy: no traffic yet
+    let age = 0; // the server's age, as its summaries tell it
+    await page.route("**/api/summary**", async (route) => {
+      const s = await (await route.fetch()).json();
+      s.since = s.now - age;
+      await route.fulfill({ json: s });
+    });
+    await page.clock.install({ time: Date.now() - 3 * 864e5 }); // a kiosk clock 3 days behind
+    await page.goto(`${server.origin}/?kiosk=1#US`);
+    await expect(page.locator("#status")).toHaveText(/^live/);
+    await expect.poll(() => fxPixels(page), { message: "map loaded and drawing", timeout: 30_000 }).toBeGreaterThan(0); // the status loop runs
+    await page.clock.fastForward("00:10");
+    await expect(page.locator("#kiosk-banner"), "too young to call quiet").toBeHidden();
+    age = 120_000;
+    await page.clock.fastForward("00:21"); // the next summary poll
+    await expect(page.locator("#kiosk-banner")).toHaveText("no traffic in the last minute");
   });
 
   test("a kiosk whose sign-in expired reloads into the login page", async ({ page, server }) => {
