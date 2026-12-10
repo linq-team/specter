@@ -220,7 +220,7 @@ export function startFx({ map, origin: o, colos, shown, serverNow, big, match, o
     const dots = new Map(); // colo code to its cached screen point
     /** @type {Map<string, [Pt[], number, number][]>} */
     const heads = new Map(); // color to error comet heads, redrawn opaque below
-    // One ripple per place per RING_MS: per-request rings summed to white blobs on busy cities.
+    // Per place and RING_MS, one ripple, plus one for an error: per-request rings summed to white blobs on busy cities.
     const rung = new Set();
     const ringOwner = (/** @type {Arc} */ l, /** @type {string} */ key) => {
       const b = `${key}|${Math.floor(l.start / RING_MS)}`;
@@ -235,12 +235,14 @@ export function startFx({ map, origin: o, colos, shown, serverNow, big, match, o
       const n = l.lane ? lanes.get(l.lane) : 0;
       const wide = (hi ? 2 : 1) * (n > LANE_MAX ? Math.min(3, 1 + Math.log10(n / LANE_MAX)) : 1); // selected or busy: wider
       const color = OUTCOMES[l.e.outcome]?.color ?? "#ffffff";
+      const err = l.e.outcome === "server_error" || l.e.outcome === "edge_error";
+      const ring = err ? 0.6 : 0.2; // ripple strength: faint unless an error, so errors stand out
       ctx.strokeStyle = color;
       ctx.lineWidth = 1.5 * wide;
       if (l.local) {
         // traffic from next to the origin: a ring at the origin instead of a zero-length arc
-        if (!ringOwner(l, "origin")) continue;
-        ctx.globalAlpha = 0.6 * a;
+        if (!ringOwner(l, `origin|${err}`)) continue;
+        ctx.globalAlpha = ring * a;
         circle(at0.x, at0.y, reduceMotion ? 10 : 4 + 22 * p);
         ctx.stroke();
         continue;
@@ -280,9 +282,9 @@ export function startFx({ map, origin: o, colos, shown, serverNow, big, match, o
             heads.get(color)?.push([pts, Math.max(t0, hd - 0.8), hd]);
           }
         }
-        if (ringOwner(l, `${l.e.lat},${l.e.lon}`)) {
+        if (ringOwner(l, `${l.e.lat},${l.e.lon}|${err}`)) {
           ctx.lineWidth = 1.5;
-          ctx.globalAlpha = 0.6 * (1 - p);
+          ctx.globalAlpha = ring * (1 - p);
           circle(pts[0].x, pts[0].y, 2 + 10 * p);
           ctx.stroke();
         }

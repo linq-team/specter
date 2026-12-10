@@ -223,7 +223,7 @@ export function initInsights({ map, config, shownApis, colos, apiLabel, serverNo
       w
         ? [
             apiLabel(w.api),
-            `${short.format(w.errors)} (${pct(w.errors, w.total)}%)`,
+            `${pct(w.errors, w.total)}%`, // the count would sit over the strip's server errors and read as a contradiction
             topError(w) ? `HTTP ${topError(w)}` : "various codes",
             w.name || `Unnamed network (AS${w.asn})`,
             w.colo,

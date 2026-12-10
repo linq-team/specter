@@ -136,6 +136,7 @@ test("kiosk mode hides the panel and shows the wall strip", async ({ page, snap 
   await expect(page.locator("#kiosk-strip b")).toHaveCount(5); // five stat values, then the clock
   await expect(page.locator("#kiosk-when time")).toHaveText(/\d/);
   await expect(page.locator("#kiosk-hot")).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator("#kiosk-hot b").nth(1), "a share, not a second count of server errors").toHaveText(/^\d+%$/);
   await snap("kiosk");
 });
 
@@ -482,6 +483,7 @@ test.describe("failures and deploys", () => {
     await page.route("/config.json", (route) => route.fulfill({ status: 500 }), { times: 1 });
     await page.goto("/?kiosk=1#US");
     await expect(page.locator("#status")).toHaveText("could not load /config.json (HTTP 500), retrying");
+    await expect(page.locator("#status"), "a kiosk keeps the panel that says why").toBeVisible();
     await expect(page.locator("#status")).toHaveText(/^live/, { timeout: 30_000 });
   });
 
