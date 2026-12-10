@@ -117,11 +117,13 @@ function writeHash(query = readHash().query) {
   history.replaceState(null, "", view === HOME && !q ? location.pathname + location.search : `#${encodeURIComponent(view)}${q && `&${q}`}`);
 }
 
-// On phones the panel covers a big slice of the map, so fit the view into what is left:
-// below it in portrait (full-width panel), beside it in landscape.
+// Fit the view into what the wall's strip or a phone's panel leaves of the map: above the strip (the hot
+// row above it comes and goes, so it may cover the bottom edge), and on phones below the panel in
+// portrait (full width), beside it in landscape.
 function fitPadding() {
+  if (kiosk) return { top: 8, right: 8, bottom: $("kiosk-strip").offsetHeight + 8, left: 8 };
   const p = $("panel").getBoundingClientRect();
-  if (kiosk || !small.matches || !p.width) return 8;
+  if (!small.matches || !p.width) return 8;
   return p.width > innerWidth * 0.6 ? { top: p.bottom + 8, bottom: 8, left: 8, right: 8 } : { top: 8, bottom: 8, left: p.right + 8, right: 8 };
 }
 function showView(/** @type {string} */ name, animate = true) {
@@ -137,6 +139,9 @@ $("views").addEventListener("click", (e) => {
   if (b) showView(b.value);
 });
 if (small.matches) /** @type {HTMLDetailsElement} */ ($("filters")).open = false; // before the fit, which measures the panel
+// Before the first fit too, which leaves room for its strip. Not earlier: if the config or the map fails,
+// the panel must stay visible to say why.
+const wall = initKiosk(showView, Object.keys(VIEWS), readHash().view);
 showView(readHash().view, false);
 // On phones the first fit runs before layout settles, and rotation changes the shape: fit again.
 let fitW = innerWidth;
@@ -147,7 +152,6 @@ addEventListener("resize", () => {
   }
 });
 addEventListener("hashchange", () => showView(readHash().view));
-const wall = initKiosk(showView, Object.keys(VIEWS), view);
 
 // --- Status line and counters ---
 /** ok: all is well, so the wall display shows no banner. */
