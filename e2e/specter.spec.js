@@ -89,6 +89,78 @@ test("connects, renders the map and draws live arcs", async ({ page, snap }) => 
   await snap("map");
 });
 
+// Pixels on the fx canvas close to the 5xx color, #e6337a.
+const pinkPixels = (page) =>
+  page.evaluate(() => {
+    const c = document.getElementById("fx");
+    const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+    let n = 0;
+    for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 128 && Math.abs(d[i] - 230) + Math.abs(d[i + 1] - 51) + Math.abs(d[i + 2] - 122) < 90) n++;
+    return n;
+  });
+
+test("with reduced motion, a hot route keeps its color and a healthy one does not take it", async ({ page, server }) => {
+  await server.start("specter"); // its own server: no other test's traffic on the map
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto(`${server.origin}/#US`);
+  await expect(page.locator("#status")).toHaveText(/^live/);
+  await expect.poll(() => fxPixels(page), { message: "map loaded and drawing", timeout: 30_000 }).toBeGreaterThan(0); // the beacon
+  const idle = await fxPixels(page);
+  // Requests from Denver via DEN, all at one instant, so their arcs share one path and one life.
+  const post = async (statuses, where = {}) => {
+    const t = Date.now() * 1e6;
+    const rec = (s) => ({
+      ClientRequestHost: "api.example.com",
+      ClientRequestPath: "/v3/chats",
+      ClientLatitude: "39.7",
+      ClientLongitude: "-104.9",
+      ClientASN: 7922,
+      EdgeColoCode: "DEN",
+      EdgeResponseStatus: s,
+      OriginResponseStatus: s,
+      EdgeStartTimestamp: t,
+      ...where,
+    });
+    const r = await page.request.post(`${server.origin}/ingest`, { data: statuses.map((s) => JSON.stringify(rec(s))).join("\n") });
+    expect(r.ok(), await r.text()).toBe(true);
+  };
+
+  // Each batch's arcs play about a second after the post and live 3s. Every step waits for its own to show
+  // and then to go, so no arcs from one step are still to come in the next.
+  const drawn = () => expect.poll(() => fxPixels(page), { message: "arcs drawn", timeout: 10_000 }).toBeGreaterThan(idle + 300);
+  const faded = () => expect.poll(() => fxPixels(page), { message: "arcs faded", timeout: 10_000 }).toBeLessThan(idle + 1000); // a hot route's dots stay
+  const noPaint = async (base, why) => {
+    for (let i = 0; i < 3; i++) {
+      expect(await pinkPixels(page), why).toBeLessThan(base + 100);
+      await page.waitForTimeout(400);
+    }
+  };
+
+  await post([500, ...Array(9).fill(200)]); // one 500 in ten: not a hot route
+  await drawn();
+  await noPaint(0, "a 5xx, with no route hot, does not paint the trunk");
+  await faded();
+
+  await post([...Array(10).fill(500), ...Array(10).fill(200)]); // Denver is now 11 errors in 30: hot
+  await drawn();
+  await faded();
+  // Ask for the summary rather than wait for the 20s poll. Right after a post it may be the 5s cached copy.
+  await expect(async () => {
+    await refreshSummary(page);
+    await expect(page.locator("#hot-list li"), "the summary lists it").toHaveCount(1, { timeout: 500 });
+  }).toPass({ timeout: 15_000 });
+  const dots = await pinkPixels(page); // a hot route's red dots
+
+  // Colorado Springs via DEN: healthy, on the hot route's trunk. Only Denver's own errors may paint it.
+  await post([500, ...Array(9).fill(200)], { ClientLatitude: "38.8", ClientLongitude: "-104.8" });
+  await drawn();
+  await noPaint(dots, "a 5xx off the hot route does not paint the trunk it shares");
+  await faded();
+
+  await post([500, 200, 500, 200, 500, 200]); // Denver again: "lighter" alone sums the trunk to white
+  await expect.poll(() => pinkPixels(page), { message: "the hot trunk in the 5xx color" }).toBeGreaterThan(dots + 500);
+});
+
 test("view buttons press, deep-link and retarget the TV view link", async ({ page }) => {
   await page.goto("/");
   for (const view of ["US", "World", "US"]) {
