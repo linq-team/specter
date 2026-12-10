@@ -457,6 +457,16 @@ func TestQuerySinceIsStoreStart(t *testing.T) {
 	}
 }
 
+func TestQueryNowRunsOnAfterIngestStops(t *testing.T) {
+	t.Parallel()
+	s := New(10, 10)
+	add(s, "partner", r(39.7, -104.9, "DEN", 7922, 200, 200), t0)
+	later := t0.Add(5 * time.Minute)
+	if res := s.query(Filter{}, 15, later); res.AsOf != t0.UnixMilli() || res.Now != later.UnixMilli() {
+		t.Fatalf("as_of %d now %d, want %d and %d", res.AsOf, res.Now, t0.UnixMilli(), later.UnixMilli())
+	}
+}
+
 func TestQueryClampsMinutes(t *testing.T) {
 	t.Parallel()
 	s := New(10, 10)

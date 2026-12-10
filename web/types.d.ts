@@ -40,6 +40,8 @@ export type PathRow = Counts & { path: string; statuses?: Record<string, number>
 /** /api/summary: every request (not sampled) over the last few minutes, optionally filtered. */
 export type Summary = Counts & {
   as_of: number;
+  /** the server's clock when it answered; as_of stops when ingest does */
+  now?: number;
   /** process start; earlier minutes are incomplete */
   since?: number;
   window_minutes?: number;

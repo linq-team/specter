@@ -39,8 +39,9 @@ Nobody is there to press reload, so the page looks after itself:
 - If the page or its map fails to load or start (a network error, a proxy error, a browser too old for it),
   it reloads once Specter answers, waiting longer after each failure, up to 5 minutes. When the page's own
   code failed, the status line says "could not load the page (...), retrying" meanwhile.
-- If the counts stop updating for over a minute while arcs still arrive, the wall shows "live, counts
-  unavailable, retrying" and blanks the counts rather than showing old numbers.
+- If the counts stop updating for over a minute while arcs still arrive, the wall shows "counts unavailable,
+  retrying" and blanks the counts rather than showing old numbers. If no traffic arrives for a minute, it
+  says "no traffic in the last minute" and blanks them too, also right after it loads during an outage.
 
 After Specter restarts, the counts on the wall read `--` for a few minutes
 ([why](architecture.md#design-decisions)).

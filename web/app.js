@@ -150,18 +150,21 @@ addEventListener("hashchange", () => showView(readHash().view));
 const wall = initKiosk(showView, Object.keys(VIEWS), view);
 
 // --- Status line and counters ---
-/** ok: all is well, so the wall display shows no banner. */
-function setStatus(/** @type {string} */ text, /** @type {boolean} */ ok) {
+/** While the feed is down: the reason, on the panel and the wall. While it is up, renderStatus owns both. */
+function setStatus(/** @type {string} */ text) {
   setText(statusEl, text);
-  wall?.banner(ok ? "" : text);
+  wall?.banner(text);
 }
-setStatus("connecting", false);
+// The wall says "connecting" only when the first connect is slow, so a reload does not flash a banner.
+setText(statusEl, "connecting");
+setTimeout(() => statusEl.textContent === "connecting" && wall?.banner("connecting"), 10000);
 
 // Counters come from /api/summary's last complete minute (insights.js polls it), not from
 // batch arrivals: Logpush delivers in bursts, so an arrival window swings by up to 50%.
 /** @type {import("./types.js").Summary | null} */
 let summary = null;
 let summaryWall = Date.now(); // of the last summary, or of page load while none has come
+let youngUntil = 0; // viewer ms until the server is a minute old
 // The newest summary minute that no late data can still land in, summed over the shown APIs.
 // The summary is fed by Logpush even while Instant Logs draws the arcs.
 function fullMinute(/** @type {import("./types.js").Summary} */ s) {
@@ -176,7 +179,8 @@ function fullMinute(/** @type {import("./types.js").Summary} */ s) {
 const delayText = () => `~${Math.max(5, Math.round(dataDelay / 5000) * 5)}s`;
 
 function renderStatus() {
-  const quiet = Date.now() - lastBatchWall > 60000;
+  // A server up for under a minute has had no minute of traffic to replay (just after a deploy, say).
+  const quiet = Date.now() - lastBatchWall > 60000 && Date.now() >= youngUntil;
   const countsLate = Date.now() - summaryWall > 70000; // 3 polls missed
   const full = summary && !countsLate ? fullMinute(summary) : null;
   const stale = !connected || quiet || !full;
@@ -184,10 +188,12 @@ function renderStatus() {
   $("outcomes").classList.toggle("stale", stale);
   const hhmm = full ? new Date(full.t).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "";
   setText(outcomesLegend, full ? `Last full minute (${hhmm})` : "Last full minute");
-  wall?.counts(stale ? null : full.sum, dataDelay ? `data ${delayText()} behind` : "");
+  wall?.counts(stale ? null : full.sum, connected && !quiet && dataDelay ? `data ${delayText()} behind` : "");
   // Late counts get the wall's banner too: its strip and hot route come only from the summary.
   const trouble = quiet ? "no traffic in the last minute" : countsLate ? "counts unavailable, retrying" : "";
-  if (connected) setStatus(trouble ? `live, ${trouble}` : dataDelay ? `live, data ${delayText()} behind` : "live", !trouble);
+  if (!connected) return; // the feed's own status stands
+  setText(statusEl, trouble ? `live, ${trouble}` : dataDelay ? `live, data ${delayText()} behind` : "live");
+  wall?.banner(trouble);
 }
 
 // --- Wiring ---
@@ -210,13 +216,23 @@ const insights = initInsights({
   onSummary(s) {
     summary = s;
     summaryWall = Date.now();
+    // The server's age on its own clock, so a viewer whose clock is off still gets it right.
+    youngUntil = s.now ? summaryWall + 60000 - (s.now - (s.since ?? 0)) : 0;
     renderLinks(s.as_of, s.window_minutes);
     renderStatus();
   },
   onHot: (cells) => wall?.hot(cells),
 });
 const enqueue = startFx({ map, origin: config.origin, colos, shown, serverNow, big: kiosk, match: insights.match, overlay: insights.overlay });
-connect({ onBatch: enqueue, onStatus: (text) => setStatus(text, connected), name: title });
+connect({
+  onBatch: enqueue,
+  onStatus(text) {
+    if (!connected) return setStatus(text);
+    insights.refresh(); // a restarted server's start time, for youngUntil
+    renderStatus();
+  },
+  name: title,
+});
 
 // MapLibre never fires "load" if its worker or the world data fails to load, and never refetches the
 // world, so the map would stay blank all day: reload instead, as for a module that fails to load.

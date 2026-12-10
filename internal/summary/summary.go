@@ -269,6 +269,7 @@ type Path struct {
 // Response is the GET /api/summary body.
 type Response struct {
 	AsOf          int64          `json:"as_of"`
+	Now           int64          `json:"now"`   // the server's clock; as_of stops when ingest does
 	Since         int64          `json:"since"` // process start: earlier minutes are incomplete
 	WindowMinutes int            `json:"window_minutes"`
 	Filter        Filter         `json:"filter"`
@@ -332,7 +333,7 @@ func (s *Store) query(f Filter, minutes int, now time.Time) Response {
 		return *s.cached
 	}
 	res := Response{
-		AsOf: now.UnixMilli(), Since: s.started, WindowMinutes: minutes, Filter: f, Statuses: map[string]int{},
+		AsOf: now.UnixMilli(), Now: now.UnixMilli(), Since: s.started, WindowMinutes: minutes, Filter: f, Statuses: map[string]int{},
 		PerMinute: make([]Minute, Window)[:minutes:minutes], // constant-size make: no request value sizes an allocation
 	}
 	if s.lastAdd != 0 {
