@@ -1,0 +1,24 @@
+name: Encryption Guard
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  encryption-guard:
+    name: encryption-guard
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the script diffs against the base branch
+
+      - name: Check lines added by this pull request
+        env:
+          BASE_REF: origin/${{ github.base_ref }}
+          # report (default) only annotates; enforce fails the check; off skips it.
+          ENCRYPTION_GUARD_MODE: ${{ vars.ENCRYPTION_GUARD_MODE || 'report' }}
+        run: bash .github/scripts/encryption-guard.sh "$BASE_REF"
