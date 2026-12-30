@@ -1,0 +1,13 @@
+# Exceptions for the encryption-guard check (.github/scripts/encryption-guard.sh).
+# One entry per line, and every entry needs a reason after "#":
+#   <path glob>          # reason    skips every added line in matching files
+#   <path glob>:<regex>  # reason    skips added lines in matching files that match the regex
+# Globs support * and ?, and * also matches "/". The regex ignores case.
+# Keep this list short. Deployed code and deployed config do not belong here.
+
+docker-compose*.yml  # local development stack, hosts are compose service names
+*.spec.ts            # unit tests, never deployed
+*.test.ts            # unit tests, never deployed
+*_test.go            # unit tests, never deployed
+test/*               # tests, never deployed
+tests/*              # tests, never deployed
